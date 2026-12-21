@@ -14,6 +14,7 @@ use crate::Error;
 use crate::auth::Account;
 use crate::auth::anisette_data::AnisetteData;
 use crate::developer::qh::QHResponseMeta;
+use crate::developer::qh::app_groups::KnownAppGroups;
 use crate::developer::v1::V1ErrorResponse;
 
 pub struct DeveloperSession {
@@ -21,6 +22,7 @@ pub struct DeveloperSession {
     client: Client,
     adsid: String,          // from grandslam's SPD "adsid"
     xcode_gs_token: String, // requested from spd initially // com.apple.gs.xcode.auth
+    pub(crate) app_groups: KnownAppGroups,
 }
 
 impl DeveloperSession {
@@ -43,6 +45,7 @@ impl DeveloperSession {
             client: account.client.clone(),
             adsid: adsid.into(),
             xcode_gs_token,
+            app_groups: Default::default(),
         })
     }
 
@@ -67,6 +70,7 @@ impl DeveloperSession {
             client,
             adsid,
             xcode_gs_token,
+            app_groups: Default::default(),
         };
 
         // we test the session by listing teams
