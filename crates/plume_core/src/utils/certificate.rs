@@ -1,4 +1,8 @@
-use std::{fs, path::PathBuf, vec};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    vec,
+};
 
 use apple_codesign::{
     SigningSettings,
@@ -13,6 +17,7 @@ use rsa::{
     pkcs1::EncodeRsaPublicKey,
     pkcs8::{DecodePrivateKey, EncodePrivateKey},
 };
+use tokio::sync::Mutex;
 use x509_certificate::{CapturedX509Certificate, X509Certificate};
 
 use crate::{
@@ -22,6 +27,9 @@ use crate::{
 };
 
 pub(crate) const MACHINE_NAME: &str = "AltStore";
+
+/// An install and a refresh that both request a certificate would revoke each other's.
+static REQUESTING: Mutex<()> = Mutex::const_new(());
 
 pub struct CertificateIdentity {
     pub cert: Option<CapturedX509Certificate>,
@@ -64,7 +72,8 @@ impl CertificateIdentity {
     ) -> Result<Self, Error> {
         let machine_name = machine_name.unwrap_or_else(|| MACHINE_NAME.to_string());
 
-        let key_path = Self::key_dir(config_path, &team_id)?.join("key.pem");
+        let key_path = Self::key_dir(config_path, team_id)?.join("key.pem");
+        let _requesting = REQUESTING.lock().await;
 
         let mut identity = Self {
             cert: None,
@@ -109,6 +118,7 @@ impl CertificateIdentity {
                         team_id,
                         &machine_name,
                         certs,
+                        &key_path,
                         on_certificate_reset,
                     )
                     .await?;
@@ -124,7 +134,6 @@ impl CertificateIdentity {
                 .unwrap();
                 let key_pem = priv_key.to_pkcs8_pem(Default::default())?.to_string();
 
-                write_private(&key_path, key_pem.as_bytes())?;
                 identity.new = true;
                 [cert_pem.into_bytes(), key_pem.into_bytes()]
             }
@@ -135,6 +144,7 @@ impl CertificateIdentity {
                     team_id,
                     &machine_name,
                     certs,
+                    &key_path,
                     on_certificate_reset,
                 )
                 .await?;
@@ -148,7 +158,6 @@ impl CertificateIdentity {
             .unwrap();
             let key_pem = priv_key.to_pkcs8_pem(Default::default())?.to_string();
 
-            write_private(&key_path, key_pem.as_bytes())?;
             identity.new = true;
             [cert_pem.into_bytes(), key_pem.into_bytes()]
         };
@@ -283,6 +292,7 @@ impl CertificateIdentity {
         team_id: &String,
         machine_name: &String,
         certs: Vec<Cert>,
+        key_path: &Path,
         mut on_certificate_reset: Option<&mut dyn FnMut() -> bool>,
     ) -> Result<(Cert, RsaPrivateKey), Error> {
         let priv_key = RsaPrivateKey::new(&mut OsRng, 2048)?;
@@ -307,6 +317,11 @@ impl CertificateIdentity {
             .map(|c| c.serial_number.clone())
             .collect::<Vec<_>>();
         let mut warned_about_reset = false;
+
+        // Before asking: if the answer gets lost, the next attempt finds the certificate with it
+        // instead of using up another one. No certificate matched the key that it replaces.
+        let key_pem = priv_key.to_pkcs8_pem(Default::default())?;
+        write_private(key_path, key_pem.as_bytes())?;
 
         // When we submit a CSR theres a high chance of it failing, at least
         // on free developer accounts, we put it in a loop so whenever it does
