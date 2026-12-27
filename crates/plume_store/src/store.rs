@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use plume_core::{Error, write_private};
 
-use crate::{GsaAccount, RefreshDevice};
+use crate::{GsaAccount, InstalledApp, RefreshApp, RefreshDevice};
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]
 pub struct AccountStore {
@@ -15,6 +15,10 @@ pub struct AccountStore {
     refreshes: HashMap<String, RefreshDevice>, // UDID -> RefreshDevice (apps?)
     #[serde(default)]
     locale: Option<String>, // None = system locale
+    #[serde(default)]
+    sources: Vec<String>, // Addresses of app sources that are checked for newer versions
+    #[serde(default)]
+    installs: Vec<InstalledApp>,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -116,6 +120,7 @@ impl AccountStore {
         if self.selected_account.as_ref() == Some(&email.to_string()) {
             self.selected_account = None;
         }
+        self.remove_account_refreshes(email);
         self.save().await
     }
 
@@ -124,7 +129,18 @@ impl AccountStore {
         if self.selected_account.as_ref() == Some(&email.to_string()) {
             self.selected_account = None;
         }
+        self.remove_account_refreshes(email);
         self.save_sync()
+    }
+
+    /// Refreshes need the account that signed them; without it they fail forever.
+    fn remove_account_refreshes(&mut self, email: &str) {
+        for device in self.refreshes.values_mut() {
+            let mut apps = std::mem::take(&mut device.apps);
+            apps.retain(|app| device.account_for(app) != email);
+            device.apps = apps;
+        }
+        self.refreshes.retain(|_, device| !device.apps.is_empty());
     }
 
     pub async fn account_select(&mut self, email: &str) -> Result<(), Error> {
@@ -236,5 +252,165 @@ impl AccountStore {
     pub fn remove_refresh_device_sync(&mut self, udid: &str) -> Result<(), Error> {
         self.refreshes.remove(udid);
         self.save_sync()
+    }
+
+    /// Changes the refresh entry of the app stored at `path`. Does nothing when it is gone.
+    pub fn update_refresh_app_sync(
+        &mut self,
+        udid: &str,
+        path: &Path,
+        change: impl FnOnce(&mut RefreshApp),
+    ) -> Result<(), Error> {
+        let app = self
+            .refreshes
+            .get_mut(udid)
+            .and_then(|device| device.apps.iter_mut().find(|app| app.path == path));
+        match app {
+            Some(app) => {
+                change(app);
+                self.save_sync()
+            }
+            None => Ok(()),
+        }
+    }
+
+    pub fn sources(&self) -> &[String] {
+        &self.sources
+    }
+
+    pub fn source_add_sync(&mut self, url: String) -> Result<(), Error> {
+        if !self.sources.contains(&url) {
+            self.sources.push(url);
+        }
+        self.save_sync()
+    }
+
+    pub fn source_remove_sync(&mut self, url: &str) -> Result<(), Error> {
+        self.sources.retain(|source| source != url);
+        self.save_sync()
+    }
+
+    pub fn installs(&self) -> &[InstalledApp] {
+        &self.installs
+    }
+
+    /// Remembers an install, in place of an earlier one of the same app on the same device.
+    pub fn install_add_sync(&mut self, install: InstalledApp) -> Result<(), Error> {
+        self.installs
+            .retain(|i| i.udid != install.udid || i.bundle_id != install.bundle_id);
+        self.installs.push(install);
+        self.save_sync()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("plume_store_{name}_{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    fn account(email: &str) -> GsaAccount {
+        GsaAccount::new(
+            email.to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        )
+    }
+
+    fn app(path: &str, account: Option<&str>) -> RefreshApp {
+        let mut app: RefreshApp = serde_json::from_str(&format!(
+            r#"{{"path": "{path}", "scheduled_refresh": "2030-01-01T00:00:00Z"}}"#
+        ))
+        .unwrap();
+        app.account = account.map(str::to_string);
+        app
+    }
+
+    #[test]
+    fn save_and_load_round_trip() {
+        let dir = TestDir::new("round_trip");
+        let path = Some(dir.0.join("accounts.json"));
+        let mut store = AccountStore::load_sync(&path).unwrap();
+        store.accounts_add_sync(account("a@test")).unwrap();
+
+        let loaded = AccountStore::load_sync(&path).unwrap();
+        assert_eq!(loaded.selected_account().unwrap().email(), "a@test");
+    }
+
+    #[test]
+    fn corrupt_store_is_moved_aside() {
+        let dir = TestDir::new("corrupt");
+        let path = dir.0.join("accounts.json");
+        std::fs::write(&path, "{\"accounts\":").unwrap();
+
+        let mut store = AccountStore::load_or_recover_sync(&path).unwrap();
+        assert!(store.accounts().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.0.join("accounts.json.corrupt")).unwrap(),
+            "{\"accounts\":"
+        );
+
+        // The recovered store must still save to the original path.
+        store.accounts_add_sync(account("a@test")).unwrap();
+        assert!(AccountStore::load_sync(&Some(path)).is_ok());
+    }
+
+    #[test]
+    fn removing_an_account_keeps_apps_signed_by_others() {
+        let mut store = AccountStore::default();
+        store.accounts_add_sync(account("a@test")).unwrap();
+        store.accounts_add_sync(account("b@test")).unwrap();
+        store
+            .add_or_update_refresh_device_sync(RefreshDevice {
+                udid: "udid".to_string(),
+                name: String::new(),
+                account: "a@test".to_string(),
+                apps: vec![app("/legacy", None), app("/b", Some("b@test"))],
+                is_mac: false,
+            })
+            .unwrap();
+
+        store.accounts_remove_sync("a@test").unwrap();
+        let apps = &store.get_refresh_device("udid").unwrap().apps;
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].path, Path::new("/b"));
+
+        store.accounts_remove_sync("b@test").unwrap();
+        assert!(store.refreshes().is_empty());
+    }
+
+    #[test]
+    fn a_reinstall_replaces_the_earlier_one_on_that_device_only() {
+        let install = |udid: &str, version: &str| InstalledApp {
+            udid: udid.to_string(),
+            bundle_id: "a.b.TEAM".to_string(),
+            source_id: "a.b".to_string(),
+            name: "App".to_string(),
+            version: version.to_string(),
+            build: None,
+            account: None,
+            options: serde_json::Value::Null,
+        };
+        let mut store = AccountStore::default();
+        store.install_add_sync(install("one", "1.0")).unwrap();
+        store.install_add_sync(install("two", "1.0")).unwrap();
+        store.install_add_sync(install("one", "2.0")).unwrap();
+        assert_eq!(store.installs(), [install("two", "1.0"), install("one", "2.0")]);
     }
 }

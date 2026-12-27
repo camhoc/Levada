@@ -10,7 +10,7 @@ use idevice::remote_pairing::{RemotePairingClient, RpPairingFile};
 use idevice::rsd::RsdHandshake;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice};
 use idevice::utils::installation;
-use idevice::{IdeviceService, RemoteXpcClient};
+use idevice::{IdeviceError, IdeviceService, RemoteXpcClient};
 use plume_core::{MobileProvision, write_private};
 
 use crate::Error;
@@ -151,6 +151,13 @@ impl Device {
             INSTALLATION_LABEL,
         );
 
+        // Pairing again would replace a record that iTunes and other apps rely on, and on Windows
+        // a failed save leaves none at all.
+        if self.is_paired(&provider).await {
+            log::info!("The device already trusts this computer");
+            return Ok(());
+        }
+
         let mut lc = LockdownClient::connect(&provider).await?;
         let id = uuid::Uuid::new_v4().to_string().to_uppercase();
         let buid = usbmuxd.get_buid().await?;
@@ -158,9 +165,49 @@ impl Device {
         pairing_file.udid = Some(self.udid.clone());
         let pairing_file = pairing_file.serialize()?;
 
-        usbmuxd.save_pair_record(&self.udid, pairing_file).await?;
+        // The user may take a while to tap Trust, so save over a new connection, and try twice.
+        let mut result = Self::save_pair_record(&self.udid, pairing_file.clone()).await;
+        if let Err(e) = &result {
+            log::warn!("Failed to save the pairing record, trying again: {e}");
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            result = Self::save_pair_record(&self.udid, pairing_file).await;
+        }
+        result.map_err(|e| {
+            Error::Other(format!(
+                "The computer could not save the pairing ({e}). Unplug the device, restart the \
+                 computer and try again. On Windows, reinstall iTunes or Apple Mobile Device \
+                 Support if that doesn't help."
+            ))
+        })
+    }
 
-        Ok(())
+    async fn save_pair_record(udid: &str, record: Vec<u8>) -> Result<(), IdeviceError> {
+        UsbmuxdConnection::default()
+            .await?
+            .save_pair_record(udid, record)
+            .await
+    }
+
+    /// Whether the saved pairing record still works.
+    async fn is_paired(&self, provider: &UsbmuxdProvider) -> bool {
+        let check = async {
+            let record = UsbmuxdConnection::default()
+                .await?
+                .get_pair_record(&self.udid)
+                .await?;
+            LockdownClient::connect(provider)
+                .await?
+                .start_session(&record)
+                .await?;
+            Ok::<_, IdeviceError>(())
+        };
+        match check.await {
+            Ok(()) => true,
+            Err(e) => {
+                log::info!("No working pairing record: {e}");
+                false
+            }
+        }
     }
 
     pub async fn install_pairing_record(
@@ -360,6 +407,27 @@ fn get_app_name_from_info(info: &Value) -> Option<String> {
         .map(|value| value.to_string())
 }
 
+/// One label per device, with the end of the UDID added where labels would be identical.
+pub fn device_labels(devices: &[Device]) -> Vec<String> {
+    let names: Vec<String> = devices.iter().map(Device::to_string).collect();
+    names
+        .iter()
+        .zip(devices)
+        .map(|(name, device)| {
+            if names.iter().filter(|other| *other == name).count() == 1 {
+                return name.clone();
+            }
+            let start = device
+                .udid
+                .char_indices()
+                .rev()
+                .nth(5)
+                .map_or(0, |(i, _)| i);
+            format!("{name} ({})", &device.udid[start..])
+        })
+        .collect()
+}
+
 impl fmt::Display for Device {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -456,4 +524,28 @@ pub async fn install_app_mac(_app_path: &PathBuf) -> Result<(), Error> {
     Err(Error::Other(
         "Installing to this computer requires an Apple silicon Mac".to_string(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_devices_with_the_same_name_get_a_udid_suffix() {
+        let device = |name: &str, udid: &str| Device {
+            name: name.to_string(),
+            udid: udid.to_string(),
+            device_id: 0,
+            usbmuxd_device: None,
+            is_mac: false,
+        };
+        let labels = device_labels(&[
+            device("iPhone", "00008110-AAAAAA"),
+            device("iPhone", "00008110-BBBBBB"),
+            device("iPad", "short"),
+        ]);
+        assert!(labels[0].ends_with("iPhone (AAAAAA)"));
+        assert!(labels[1].ends_with("iPhone (BBBBBB)"));
+        assert!(labels[2].ends_with("iPad"));
+    }
 }
