@@ -78,6 +78,16 @@ impl Signer {
             }
         }
 
+        // A profile made for one app only works for an app with that identifier.
+        if self.options.mode == SignerMode::Certificate && self.options.custom_identifier.is_none()
+        {
+            self.options.custom_identifier = self
+                .provisioning_files
+                .first()
+                .and_then(MobileProvision::bundle_id)
+                .filter(|id| !id.contains('*'));
+        }
+
         if let Some(new_identifier) = self.options.custom_identifier.as_ref() {
             if let Some(orig_identifier) = identifier {
                 for embedded_bundle in &bundles {

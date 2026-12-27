@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// Settings for the signer process.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SignerOptions {
     /// Custom app name override.
     pub custom_name: Option<String>,
@@ -68,6 +69,7 @@ impl SignerOptions {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SignerFeatures {
     pub support_minimum_os_version: bool,
     pub support_file_sharing: bool,
@@ -80,6 +82,7 @@ pub struct SignerFeatures {
 
 /// Embedding options.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SignerEmbedding {
     pub single_profile: bool,
 }
@@ -109,6 +112,8 @@ impl std::fmt::Display for SignerInstallMode {
 pub enum SignerMode {
     Pem,
     Adhoc,
+    /// The certificate the user imported.
+    Certificate,
     None,
 }
 
@@ -123,6 +128,7 @@ impl std::fmt::Display for SignerMode {
         match self {
             SignerMode::Pem => write!(f, "Apple ID"),
             SignerMode::Adhoc => write!(f, "Adhoc"),
+            SignerMode::Certificate => write!(f, "My Certificate"),
             SignerMode::None => write!(f, "No Modify"),
         }
     }

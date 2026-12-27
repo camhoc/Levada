@@ -1,11 +1,14 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 
-use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, text};
-use iced::{Alignment, Element, Fill, Task};
+use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, text, text_input};
+use iced::{Alignment, Color, Element, Fill, Task};
+use plume_core::own_certificate;
 use plume_store::AccountStore;
 use rust_i18n::t;
 
 use crate::appearance;
+use crate::subscriptions::own_certificate_dir;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Team {
@@ -31,6 +34,12 @@ pub enum Message {
     ToggleAutoStart(bool),
     SelectLocale(Option<String>),
     ResetAnisetteData,
+    ChooseCertificate,
+    /// The certificate and its provisioning profile, unless the user cancelled.
+    CertificateChosen(Option<(PathBuf, PathBuf)>),
+    EditCertificatePassword(String),
+    ImportCertificate,
+    RemoveCertificate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +77,12 @@ impl std::fmt::Display for LocaleChoice {
 pub struct SettingsScreen {
     teams: HashMap<String, Vec<Team>>,
     loading_teams: Option<String>,
+    /// The name of the imported certificate's profile.
+    certificate: Option<String>,
+    /// The certificate files that wait for their password.
+    certificate_files: Option<(PathBuf, PathBuf)>,
+    certificate_password: String,
+    certificate_error: Option<String>,
 }
 
 impl SettingsScreen {
@@ -75,6 +90,10 @@ impl SettingsScreen {
         Self {
             teams: HashMap::new(),
             loading_teams: None,
+            certificate: own_certificate_name(),
+            certificate_files: None,
+            certificate_password: String::new(),
+            certificate_error: None,
         }
     }
 
@@ -95,6 +114,40 @@ impl SettingsScreen {
             Message::ResetAnisetteData => {
                 let path = crate::defaults::get_data_path().join("state.plist");
                 let _ = std::fs::remove_file(path);
+                Task::none()
+            }
+            Message::ChooseCertificate => {
+                Task::perform(choose_certificate(), Message::CertificateChosen)
+            }
+            Message::CertificateChosen(files) => {
+                self.certificate_files = files;
+                self.certificate_password.clear();
+                self.certificate_error = None;
+                Task::none()
+            }
+            Message::EditCertificatePassword(password) => {
+                self.certificate_password = password;
+                Task::none()
+            }
+            Message::ImportCertificate => {
+                if let Some((p12, profile)) = &self.certificate_files {
+                    match import_certificate(p12, profile, &self.certificate_password) {
+                        Ok(()) => {
+                            self.certificate = own_certificate_name();
+                            self.certificate_files = None;
+                            self.certificate_password.clear();
+                            self.certificate_error = None;
+                        }
+                        Err(e) => self.certificate_error = Some(e),
+                    }
+                }
+                Task::none()
+            }
+            Message::RemoveCertificate => {
+                self.certificate_error = own_certificate::remove(&own_certificate_dir())
+                    .err()
+                    .map(|e| e.to_string());
+                self.certificate = own_certificate_name();
                 Task::none()
             }
             _ => Task::none(),
@@ -202,7 +255,48 @@ impl SettingsScreen {
         content = content.push(self.view_auto_start_toggle(auto_start_enabled));
         content = content.push(self.view_language_picker(selected_locale));
         content = content.push(self.view_account_buttons(selected_index));
-        content = content.push(
+        content = content.push(self.view_maintenance_buttons());
+        if let Some(error) = &self.certificate_error {
+            content = content.push(text(error).color(Color::from_rgb(0.9, 0.2, 0.2)));
+        }
+
+        content.into()
+    }
+
+    fn view_maintenance_buttons(&self) -> Element<'_, Message> {
+        if self.certificate_files.is_some() {
+            return row![
+                text_input(&t!("certificate_password"), &self.certificate_password)
+                    .secure(true)
+                    .on_input(Message::EditCertificatePassword)
+                    .on_submit(Message::ImportCertificate)
+                    .padding(8)
+                    .width(Fill),
+                button(text(t!("updates_add")))
+                    .on_press(Message::ImportCertificate)
+                    .style(appearance::p_button),
+                button(text(t!("back")))
+                    .on_press(Message::CertificateChosen(None))
+                    .style(appearance::s_button),
+            ]
+            .spacing(appearance::THEME_PADDING)
+            .align_y(Alignment::Center)
+            .into();
+        }
+
+        let (icon, label, message) = match &self.certificate {
+            Some(name) => (
+                appearance::MINUS,
+                t!("certificate_remove", name = name),
+                Message::RemoveCertificate,
+            ),
+            None => (
+                appearance::PLUS,
+                t!("certificate_import"),
+                Message::ChooseCertificate,
+            ),
+        };
+        row![
             button(appearance::icon_text(
                 appearance::MINUS,
                 t!("settings_reset_adi"),
@@ -210,9 +304,12 @@ impl SettingsScreen {
             ))
             .on_press(Message::ResetAnisetteData)
             .style(appearance::s_button),
-        );
-
-        content.into()
+            button(appearance::icon_text(icon, label, None))
+                .on_press(message)
+                .style(appearance::s_button),
+        ]
+        .spacing(appearance::THEME_PADDING)
+        .into()
     }
 
     fn view_auto_start_toggle(&self, auto_start_enabled: bool) -> Element<'_, Message> {
@@ -287,4 +384,29 @@ impl SettingsScreen {
 
         buttons.align_y(Alignment::Center).into()
     }
+}
+
+fn own_certificate_name() -> Option<String> {
+    own_certificate::profile(&own_certificate_dir()).map(|profile| profile.name().to_string())
+}
+
+async fn choose_certificate() -> Option<(PathBuf, PathBuf)> {
+    let p12 = rfd::AsyncFileDialog::new()
+        .add_filter("p12", &["p12", "pfx"])
+        .set_title(t!("certificate_choose_p12"))
+        .pick_file()
+        .await?;
+    let profile = rfd::AsyncFileDialog::new()
+        .add_filter("mobileprovision", &["mobileprovision"])
+        .set_title(t!("certificate_choose_profile"))
+        .pick_file()
+        .await?;
+    Some((p12.path().to_path_buf(), profile.path().to_path_buf()))
+}
+
+fn import_certificate(p12: &PathBuf, profile: &PathBuf, password: &str) -> Result<(), String> {
+    let p12 = std::fs::read(p12).map_err(|e| e.to_string())?;
+    let profile = std::fs::read(profile).map_err(|e| e.to_string())?;
+    own_certificate::import(&own_certificate_dir(), &p12, password, &profile)
+        .map_err(|e| e.to_string())
 }

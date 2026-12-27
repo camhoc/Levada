@@ -399,6 +399,7 @@ mod tests {
     fn a_reinstall_replaces_the_earlier_one_on_that_device_only() {
         let install = |udid: &str, version: &str| InstalledApp {
             udid: udid.to_string(),
+            device: String::new(),
             bundle_id: "a.b.TEAM".to_string(),
             source_id: "a.b".to_string(),
             name: "App".to_string(),

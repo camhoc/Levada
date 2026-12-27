@@ -42,6 +42,8 @@ pub struct RefreshApp {
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct InstalledApp {
     pub udid: String,
+    /// The name of the device.
+    pub device: String,
     /// The identifier it has on the device.
     pub bundle_id: String,
     /// The identifier it had before signing, which is what app sources list.

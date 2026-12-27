@@ -18,14 +18,19 @@ pub enum Message {
     FilesDropped(Vec<std::path::PathBuf>),
     OpenFileDialog,
     FileSelected(Option<std::path::PathBuf>),
+    LoadFailed(String),
     NavigateToInstaller(plume_utils::Package),
     NavigateToUtilities,
+    NavigateToUpdates,
     OpenGitHub,
     OpenOriginal,
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct GeneralScreen;
+pub struct GeneralScreen {
+    error: Option<String>,
+    loading: bool,
+}
 
 impl GeneralScreen {
     pub fn new() -> Self {
@@ -47,24 +52,24 @@ impl GeneralScreen {
                     Message::FileSelected,
                 );
             }
-            Message::FileSelected(path) => {
-                if let Some(path) = path {
-                    if let Ok(package) = Package::new(path) {
-                        return Task::done(Message::NavigateToInstaller(package));
-                    }
-                }
-                Task::none()
-            }
+            Message::FileSelected(Some(path)) => self.load_package(path),
             Message::FilesDropped(paths) => {
-                for path in paths {
-                    if let Some(ext) = path.extension() {
-                        if ext == "ipa" || ext == "tipa" {
-                            if let Ok(package) = Package::new(path) {
-                                return Task::done(Message::NavigateToInstaller(package));
-                            }
-                        }
+                let package = paths.into_iter().find(|path| {
+                    path.extension().is_some_and(|e| {
+                        e.eq_ignore_ascii_case("ipa") || e.eq_ignore_ascii_case("tipa")
+                    })
+                });
+                match package {
+                    Some(path) => self.load_package(path),
+                    None => {
+                        self.error = Some(t!("home_unsupported_file").to_string());
+                        Task::none()
                     }
                 }
+            }
+            Message::LoadFailed(reason) => {
+                self.loading = false;
+                self.error = Some(t!("home_invalid_file", reason = reason).to_string());
                 Task::none()
             }
             Message::OpenGitHub => {
@@ -79,7 +84,32 @@ impl GeneralScreen {
         }
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    /// Reads the package on its own thread: copying a large IPA would freeze the window.
+    fn load_package(&mut self, path: std::path::PathBuf) -> Task<Message> {
+        if self.loading {
+            return Task::none();
+        }
+        self.loading = true;
+        self.error = None;
+
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Package::new(path).map_err(|e| e.to_string()));
+        });
+        Task::perform(
+            async move {
+                rx.await
+                    .unwrap_or_else(|_| Err("Failed to read the package".to_string()))
+            },
+            |result| match result {
+                Ok(package) => Message::NavigateToInstaller(package),
+                Err(e) => Message::LoadFailed(e),
+            },
+        )
+    }
+
+    /// `updates` is how many installed apps have a newer version.
+    pub fn view(&self, updates: usize) -> Element<'_, Message> {
         static INSTALL_IMAGE_HANDLE: OnceLock<image::Handle> = OnceLock::new();
         let image_handle =
             INSTALL_IMAGE_HANDLE.get_or_init(|| image::Handle::from_bytes(INSTALL_IMAGE));
@@ -87,12 +117,23 @@ impl GeneralScreen {
         let screen_content = column![
             container(text("")).height(appearance::THEME_PADDING * 2.0),
             image(image_handle.clone()).height(INSTALL_IMAGE_HEIGHT),
-            text(t!("drag_and_drop"))
+            text(if self.loading {
+                t!("utilities_loading")
+            } else {
+                t!("drag_and_drop")
+            })
                 .size(appearance::THEME_FONT_SIZE + 7.0)
                 .color(Color::from_rgba(1.0, 1.0, 1.0, 0.3))
         ]
         .spacing(10)
         .align_x(Center);
+
+        let screen_content = match &self.error {
+            Some(error) => {
+                screen_content.push(text(error).color(Color::from_rgb(1.0, 0.3, 0.3)))
+            }
+            None => screen_content,
+        };
 
         let footer_links = row![
             button(appearance::icon_text(
@@ -110,12 +151,20 @@ impl GeneralScreen {
         column![
             container(screen_content).center(Fill).height(Fill),
             container(footer_links).width(Fill),
-            self.view_buttons()
+            self.view_buttons(updates)
         ]
         .into()
     }
 
-    fn view_buttons(&self) -> Element<'_, Message> {
+    fn view_buttons(&self, updates: usize) -> Element<'_, Message> {
+        let (updates_label, updates_style): (_, fn(&_, _) -> _) = match updates {
+            0 => (t!("updates_title"), appearance::s_button),
+            count => (
+                t!("updates_title_count", count = count),
+                appearance::p_button,
+            ),
+        };
+
         container(
             row![
                 button(appearance::icon_text(
@@ -126,12 +175,16 @@ impl GeneralScreen {
                 .on_press(Message::NavigateToUtilities)
                 .width(Fill)
                 .style(appearance::s_button),
+                button(text(updates_label).align_x(Center).width(Fill))
+                    .on_press(Message::NavigateToUpdates)
+                    .width(Fill)
+                    .style(updates_style),
                 button(appearance::icon_text(
                     appearance::DOWNLOAD,
                     t!("import_ipa"),
                     None
                 ))
-                .on_press(Message::OpenFileDialog)
+                .on_press_maybe((!self.loading).then_some(Message::OpenFileDialog))
                 .width(Fill)
                 .style(appearance::s_button)
             ]

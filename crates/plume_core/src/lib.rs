@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod developer;
+pub mod own_certificate;
 mod utils;
 
 pub use apple_codesign::{AppleCodesignError, SettingsScope, SigningSettings, UnifiedSigner};
@@ -19,6 +20,12 @@ pub enum Error {
     CertificatePemMissing,
     #[error("Certificate error: {0}")]
     Certificate(String),
+    #[error("The certificate can't be opened with this password")]
+    CertificatePassword,
+    #[error("The provisioning profile doesn't allow this certificate")]
+    CertificateNotInProfile,
+    #[error("The certificate or its provisioning profile has expired")]
+    CertificateExpired,
     #[error("Developer API error {result_code} (HTTP {http_code:?}): {message} [URL: {url}]")]
     DeveloperApi {
         url: String,
