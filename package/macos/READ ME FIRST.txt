@@ -1,0 +1,28 @@
+Levada, Mac test version
+
+Levada installs .ipa apps on your own iPhone or iPad. This is a test version. Nobody has confirmed yet that signing in works on it.
+
+You need:
+- A Mac with Apple silicon or Intel
+- An iPhone or iPad and its cable
+- An Apple ID, preferably a spare one
+- The .ipa file you want to install
+
+Don't use a phone that has SideStore or AltStore apps on it. Installing can reset the signing certificate, which breaks those.
+
+Steps:
+1. Unzip the file and drag Levada into your Applications folder.
+2. Open it. The Mac will warn that it can't check the app, because the app isn't registered with Apple. Press Done, not Move to Trash.
+3. If you trust where you got it, open System Settings > Privacy & Security, scroll down to Security and press Open Anyway next to Levada. Confirm with your Mac password. You only do this once.
+4. In the app, open Settings, press Add Account and sign in.
+5. Type the code Apple sends you.
+6. Plug in the phone, unlock it and tap Trust.
+7. Go back, choose the .ipa and press Install.
+8. If the phone won't open the app, turn on Developer Mode in Settings > Privacy & Security, and trust your Apple ID in Settings > General > VPN & Device Management.
+
+With a free Apple ID, the installed app stops opening after 7 days and has to be installed again.
+
+Tell us how it went: https://github.com/camhoc/Levada/issues
+Say where it stopped, which macOS version you have, and add a screenshot of any error. Hide your email address, and never share your password or code.
+
+Levada is based on Impactor by CLARATION: https://github.com/claration/Impactor

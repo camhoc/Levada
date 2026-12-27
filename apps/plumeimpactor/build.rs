@@ -13,6 +13,8 @@ fn main() -> io::Result<()> {
             _ => panic!("unsupported env"),
         };
         res.set_icon("../../package/windows/icon.ico");
+        res.set("ProductName", "Levada");
+        res.set("FileDescription", "Levada");
         res.compile()?;
     }
     Ok(())

@@ -8,8 +8,8 @@ use std::sync::OnceLock;
 
 const INSTALL_IMAGE: &[u8] = include_bytes!("./general.png");
 const INSTALL_IMAGE_HEIGHT: f32 = 130.0;
-const GITHUB_URL: &str = "https://github.com/claration/Impactor";
-const DONATE_URL: &str = "https://github.com/sponsors/claration";
+const GITHUB_URL: &str = "https://github.com/camhoc/Levada";
+const ORIGINAL_URL: &str = "https://github.com/claration/Impactor";
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -21,7 +21,7 @@ pub enum Message {
     NavigateToInstaller(plume_utils::Package),
     NavigateToUtilities,
     OpenGitHub,
-    OpenDonate,
+    OpenOriginal,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -71,8 +71,8 @@ impl GeneralScreen {
                 let _ = open::that(GITHUB_URL);
                 Task::none()
             }
-            Message::OpenDonate => {
-                let _ = open::that(DONATE_URL);
+            Message::OpenOriginal => {
+                let _ = open::that(ORIGINAL_URL);
                 Task::none()
             }
             _ => Task::none(),
@@ -102,13 +102,9 @@ impl GeneralScreen {
             ))
             .on_press(Message::OpenGitHub)
             .style(iced::widget::button::text),
-            button(appearance::icon_text(
-                appearance::STAR,
-                t!("donate"),
-                Some(Color::from_rgb(1.0, 0.75, 0.8)),
-            ))
-            .on_press(Message::OpenDonate)
-            .style(iced::widget::button::text)
+            button(text("Based on Impactor by CLARATION").size(appearance::THEME_FONT_SIZE))
+                .on_press(Message::OpenOriginal)
+                .style(iced::widget::button::text)
         ];
 
         column![

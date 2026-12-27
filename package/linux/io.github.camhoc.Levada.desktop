@@ -2,11 +2,11 @@
 Version=1.0
 Type=Application
 
-Name=Plume Impactor
+Name=Levada
 Comment=Feature rich iOS sideloading application
 Categories=Utility;
 
-Icon=dev.khcrysalis.PlumeImpactor
+Icon=io.github.camhoc.Levada
 Exec=plumeimpactor
 Terminal=false
-StartupWMClass=dev.khcrysalis.PlumeImpactor
+StartupWMClass=io.github.camhoc.Levada

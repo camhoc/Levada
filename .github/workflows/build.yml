@@ -1,0 +1,105 @@
+# Builds the Windows and Mac downloads and keeps them as artifacts. Publishes nothing.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", ".github/ISSUE_TEMPLATE/**", ".github/workflows/publish.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The release profile favours size and doesn't finish in 90 minutes on the Mac runner.
+  CARGO_PROFILE_RELEASE_DEBUG: "false"
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: "off"
+  CARGO_PROFILE_RELEASE_INCREMENTAL: "false"
+
+jobs:
+  windows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Install mingw-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 nasm
+
+      - name: Test sign-in code
+        run: cargo test --locked -p omnisette -p plume_core
+
+      - name: Build
+        run: cargo build --locked --release -p plumeimpactor --target x86_64-pc-windows-gnu
+
+      - name: Zip
+        run: |
+          mkdir -p dist/Levada
+          cp target/x86_64-pc-windows-gnu/release/plumeimpactor.exe dist/Levada/Levada.exe
+          cp "package/windows/READ ME FIRST.txt" LICENSE dist/Levada/
+          cd dist && zip -r Levada-windows-x64.zip Levada
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows
+          path: dist/Levada-windows-x64.zip
+          if-no-files-found: error
+
+  mac:
+    # Builds both architectures. Apple silicon runners are often out of capacity.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Build
+        run: cargo build --locked --release -p plumeimpactor --target aarch64-apple-darwin --target x86_64-apple-darwin
+
+      - name: Bundle
+        run: |
+          mkdir -p dist/slices dist/Levada
+          cp target/aarch64-apple-darwin/release/plumeimpactor dist/slices/plumeimpactor-macos-arm64
+          cp target/x86_64-apple-darwin/release/plumeimpactor dist/slices/plumeimpactor-macos-x86_64
+          make macos BIN1=dist/slices/plumeimpactor-macos-arm64 BIN2=dist/slices/plumeimpactor-macos-x86_64 BUNDLE=1 ARCH=universal
+          mv dist/Levada.app dist/Levada/
+          rm -f dist/Levada/Levada.app/Contents/MacOS/.keep
+          cp "package/macos/READ ME FIRST.txt" LICENSE dist/Levada/
+
+      # Ad hoc: no Apple certificate, so people have to press Open Anyway.
+      - name: Sign
+        run: |
+          codesign --force --sign - dist/Levada/Levada.app
+          codesign --verify --deep --strict --verbose=2 dist/Levada/Levada.app
+          lipo dist/Levada/Levada.app/Contents/MacOS/Levada -verify_arch arm64 x86_64
+
+      - name: Zip
+        run: ditto -c -k --norsrc --keepParent dist/Levada dist/Levada-mac-universal.zip
+
+      - name: Open the zipped app
+        run: |
+          mkdir check
+          ditto -x -k dist/Levada-mac-universal.zip check
+          codesign --verify --deep --strict check/Levada/Levada.app
+          open check/Levada/Levada.app
+          sleep 20
+          pgrep -fl "check/Levada/Levada.app/Contents/MacOS/Levada"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mac
+          path: dist/Levada-mac-universal.zip
+          if-no-files-found: error

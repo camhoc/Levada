@@ -2,9 +2,9 @@
 ; Modern NSIS Installer for a Single EXE (64-bit)
 ;===========================================================
 
-!define APPNAME "PlumeImpactor"
-!define APPEXE  "plumeimpactor.exe"
-!define COMPANY "Samara"
+!define APPNAME "Levada"
+!define APPEXE  "Levada.exe"
+!define COMPANY "Levada contributors"
 
 !ifndef APPVERSION
     !error "APPVERSION must be defined when building the installer"

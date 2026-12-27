@@ -27,7 +27,7 @@ pub(crate) fn default_window_settings() -> window::Settings {
 
     #[cfg(target_os = "linux")]
     let platform_specific = window::settings::PlatformSpecific {
-        application_id: String::from("dev.khcrysalis.PlumeImpactor"),
+        application_id: String::from("io.github.camhoc.Levada"),
         ..Default::default()
     };
 
@@ -48,7 +48,7 @@ pub(crate) fn default_window_settings() -> window::Settings {
 
 fn load_window_icon() -> window::Icon {
     let bytes = include_bytes!(
-        "../../../package/linux/icons/hicolor/64x64/apps/dev.khcrysalis.PlumeImpactor.png"
+        "../../../package/linux/icons/hicolor/64x64/apps/io.github.camhoc.Levada.png"
     );
     let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .expect("Failed to load icon bytes")
@@ -66,7 +66,7 @@ pub fn get_data_path() -> PathBuf {
         })
     };
 
-    let dir = Path::new(&base).join("PlumeImpactor");
+    let dir = Path::new(&base).join("Levada");
 
     fs::create_dir_all(&dir).ok();
 

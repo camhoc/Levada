@@ -1,35 +1,46 @@
-name: Create Bug Report
-description: Report a bug or crash in Impactor.
+name: Something doesn't work
+description: Signing in, installing or opening Levada failed.
 title: '[Bug] '
 labels:
   - bug
 
 body:
-  - type: textarea
-    id: text
+  - type: markdown
     attributes:
-      label: Report
+      value: Hide your email address in screenshots, and never share your password or code.
+
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it stop?
+      options:
+        - Opening Levada
+        - Password
+        - Code from Apple
+        - Finding the phone
+        - Installing the app
+        - Opening the app on the phone
+        - Somewhere else
     validations:
       required: true
 
-  - type: checkboxes
-    id: agreement
+  - type: textarea
+    id: text
     attributes:
-      label: Contributor Checks
-      options:
-        - label: I am willing to attempt to make a pull request to fix this bug
-          required: false
+      label: What happened?
+      description: Copy the error, or add a screenshot of it.
+    validations:
+      required: true
 
-  - type: checkboxes
-    id: extras
+  - type: input
+    id: computer
     attributes:
-      label: Additional Information
-      options:
-        - label: Developer mode enabled
-          required: false
-        - label: Using paid developer account
-          required: false
-        - label: I will send an ipa of the app I'm having trouble installing if any
-          required: true
-        - label: I'm willing to provide crash logs or debugging information if needed
-          required: true
+      label: Your computer
+      placeholder: Windows 11, or macOS 26 on Apple silicon
+    validations:
+      required: true
+
+  - type: input
+    id: phone
+    attributes:
+      label: Your iPhone or iPad and its iOS version

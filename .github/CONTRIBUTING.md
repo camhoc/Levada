@@ -1,23 +1,18 @@
 # Contributing
 
-Impactor is a sideloading app meant to be used on stock versions, to keep compatibility we have to utililize stock features to keep it working. As such, we have specific contribution rules in place to maintain this and Impactors integrity.
+Levada installs apps on phones that haven't been modified, so it only uses features Apple's own tools use. These rules keep it that way. They come from Impactor, which Levada is based on.
 
 ## Rules
-
-> [!WARNING]
-> **Warning for AI Usage**
->
-> Using AI to generate your pull request will result in your pull request automatically closed, and "vibecoded" contributions will lead to same results. Pull requests are also reviewed by an actual human and not an AI, so avoid wasting peoples time by actually following this rule.
 
 - **No usage of any exploits of any kind**.
 - **No contributions related to retrieving any signing certificates owned by companies**.
 - **Modifying any hardcoded links should be discussed before changing**.
-- **If you're planning on making a large contribution, please [make an issue](https://github.com/khcrysalis/Impactor/issues) beforehand**.
+- **If you're planning on making a large contribution, please [make an issue](https://github.com/camhoc/Levada/issues) beforehand**.
 - **Your contributions should be licensed appropriately**. 
 - **Typo contributions are okay**, just make sure they are appropriate.
 - **Code cleaning contributions are okay**.
 
-## Contributing to Impactor
+## Contributing to Levada
 
 The project is seperated in multiple modules, all serve single or multiple uses depending on their importance.
 
@@ -33,7 +28,7 @@ The project is seperated in multiple modules, all serve single or multiple uses 
 
 ### Building
 
-Building is going to be a bit convoluted for each platform, each having their own unique specifications, but the best reference for building should be looking at how [GitHub actions](./.github/workflows/build.yml) does it.
+Building is going to be a bit convoluted for each platform, each having their own unique specifications, but the best reference for building should be looking at how [GitHub actions](./workflows/build.yml) does it.
 
 You need:
 - [Rust](https://rustup.rs/).
