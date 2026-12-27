@@ -11,6 +11,7 @@ New in 0.2.0:
 - When your Apple certificate changes, auto-refresh reinstalls all the apps it looks after, so they keep opening.
 - Signing in shows an error instead of crashing when Apple sends something unexpected. A mistyped code lets you try again.
 - Pairing errors are clearer.
+- New icon.
 - Large .ipa files no longer freeze the window.
 
 Levada is based on [Impactor](https://github.com/claration/Impactor) by CLARATION. Some of these fixes come from [ympactor](https://github.com/DevYatsu/ympactor) by DevYatsu.

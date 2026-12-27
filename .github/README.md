@@ -1,3 +1,5 @@
+<img src="../package/linux/icons/hicolor/128x128/apps/io.github.camhoc.Levada.png" width="96" alt="Levada icon">
+
 # Levada
 
 Install `.ipa` apps on your own iPhone or iPad from a Windows PC or a Mac, using your Apple ID.
