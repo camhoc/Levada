@@ -5,6 +5,12 @@ This is a test version. **Nobody has confirmed yet that signing in with an Apple
 
 Open `READ ME FIRST.txt` in the zip for the steps. Neither app is signed, so Windows and macOS will warn you the first time.
 
+New in 0.2.1:
+- Fixes the sign-in error "Your account information was entered incorrectly (-20970)", which Apple has given for correct logins since December 25. Checked against Apple's server with an empty account name, not yet with a real Apple ID.
+- Tries up to 20 times when Apple refuses the sign-in with error -29004, so signing in can take over a minute.
+
+If signing in fails, please don't keep trying. Repeated tries can lock your Apple ID.
+
 New in 0.2.0:
 - Checks for newer versions of your apps. Add the app's source link on the App Updates page. Nothing installs until you press the button.
 - You can sign with your own certificate and provisioning profile. Add them in Settings.

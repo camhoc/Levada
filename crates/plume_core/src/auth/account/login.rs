@@ -14,11 +14,18 @@ use crate::auth::{
     TwoFactorRequest, header_value,
 };
 
-/// Apple's code for a sign-in whose anisette identity it won't accept. It refuses some new ones at
-/// random, and keeps refusing the same one.
+/// The app the password exchange says it comes from. Since 2026-12-25 Apple answers a sign-in that
+/// names none with -20970, "Your account information was entered incorrectly", without looking at
+/// the account. Any name works, so it's our own.
+const CLIENT_APP_NAME: &str = "Levada";
+const CLIENT_BUNDLE_ID: &str = "io.github.camhoc.Levada";
+
+/// Apple's code for a sign-in whose anisette identity it won't accept. It refuses most new ones,
+/// and keeps refusing the same one.
 const IDENTITY_REFUSED: i64 = -29004;
-/// How many identities to try for one sign-in.
-const MAX_IDENTITIES: u32 = 4;
+/// How many identities to try for one sign-in. SideInstaller measured 27 of 326 new ones accepted on
+/// 2026-12-25, so four would fail together in most sign-ins. Each takes a few seconds.
+const MAX_IDENTITIES: u32 = 20;
 
 impl Account {
     pub async fn login(
@@ -169,6 +176,16 @@ impl Account {
         username: &str,
         password: &str,
     ) -> Result<LoginState, Error> {
+        self.login_email_pass_at(GSA_ENDPOINT, username, password)
+            .await
+    }
+
+    async fn login_email_pass_at(
+        &mut self,
+        endpoint: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<LoginState, Error> {
         let username_for_spd = username.to_string().to_lowercase();
         let srp_client = srp::Client::<G2048, Sha256>::new_with_options(false);
         let a: Vec<u8> = (0..32).map(|_| rand::random::<u8>()).collect();
@@ -189,6 +206,14 @@ impl Account {
         gsa_headers.insert(
             "X-MMe-Client-Info",
             header_value(&anisette.get_header("x-mme-client-info")?)?,
+        );
+        gsa_headers.insert(
+            "X-Apple-Client-App-Name",
+            HeaderValue::from_static(CLIENT_APP_NAME),
+        );
+        gsa_headers.insert(
+            "X-Apple-I-Client-Bundle-Id",
+            HeaderValue::from_static(CLIENT_BUNDLE_ID),
         );
 
         let header = RequestHeader {
@@ -212,7 +237,7 @@ impl Account {
 
         let res = self
             .client
-            .post(GSA_ENDPOINT)
+            .post(endpoint)
             .headers(gsa_headers.clone())
             .body(buffer)
             .send()
@@ -260,7 +285,7 @@ impl Account {
 
         let res = self
             .client
-            .post(GSA_ENDPOINT)
+            .post(endpoint)
             .headers(gsa_headers)
             .body(buffer)
             .send()
@@ -329,5 +354,96 @@ impl Account {
             *locked = locked.refresh().await?;
         }
         Ok(locked.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use std::time::SystemTime;
+
+    use omnisette::AnisetteConfiguration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    /// Answers like Apple since 2026-12-25: -20970 to a request that names no app. A named `init`
+    /// gets a challenge and a named `complete` gets -22406, a wrong password. Notes each operation.
+    async fn serve() -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = String::new();
+                let mut buffer = [0; 8192];
+                while !request.contains("</plist>") {
+                    let read = stream.read(&mut buffer).await.unwrap();
+                    assert_ne!(read, 0, "the request ended early");
+                    request.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                }
+                let named = request.lines().any(|line| {
+                    line.split_once(':').is_some_and(|(name, value)| {
+                        name.eq_ignore_ascii_case("X-Apple-Client-App-Name")
+                            && !value.trim().is_empty()
+                    })
+                });
+                let init = request.contains("<string>init</string>");
+                log.lock()
+                    .unwrap()
+                    .push(if init { "init" } else { "complete" }.to_string());
+                let (code, challenge) = match (named, init) {
+                    (false, _) => (-20970, ""),
+                    (true, true) => (
+                        0,
+                        "<key>s</key><data>c2FsdHNhbHRzYWx0c2FsdA==</data>\
+                         <key>B</key><data>BQ==</data>\
+                         <key>i</key><integer>1000</integer>\
+                         <key>c</key><string>cookie</string>",
+                    ),
+                    (true, false) => (-22406, ""),
+                };
+                let body = format!(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
+                     <key>Response</key><dict>{challenge}<key>Status</key><dict>\
+                     <key>ec</key><integer>{code}</integer><key>em</key><string>refused</string>\
+                     </dict></dict></dict></plist>"
+                );
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn the_password_exchange_names_the_app() {
+        let (url, seen) = serve().await;
+        let mut account = Account::new_with_anisette(AnisetteData {
+            base_headers: HashMap::from([(
+                "X-Mme-Client-Info".to_string(),
+                omnisette::CLIENT_INFO.to_string(),
+            )]),
+            generated_at: SystemTime::now(),
+            config: AnisetteConfiguration::default(),
+        })
+        .unwrap();
+
+        let result = account
+            .login_email_pass_at(&url, "nobody@example.com", "password")
+            .await;
+
+        assert_eq!(*seen.lock().unwrap(), ["init", "complete"]);
+        assert!(
+            matches!(result, Err(Error::AuthSrpWithMessage(-22406, _))),
+            "{:?}",
+            result.err()
+        );
     }
 }
