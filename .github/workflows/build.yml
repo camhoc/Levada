@@ -6,12 +6,13 @@ on:
     branches: [main]
     paths-ignore: ["**.md", ".github/ISSUE_TEMPLATE/**", ".github/workflows/publish.yml"]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -37,8 +38,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y mingw-w64 nasm
 
+      # The fetch_anisette tests need Apple's live servers and Apple's own library files.
       - name: Test sign-in code
-        run: cargo test --locked -p omnisette -p plume_core
+        run: cargo test --locked -p omnisette -p plume_core --features plume_core/tweaks -- --skip fetch_anisette
 
       - name: Build
         run: cargo build --locked --release -p plumeimpactor --target x86_64-pc-windows-gnu
