@@ -78,6 +78,16 @@ impl Signer {
             }
         }
 
+        // A profile made for one app only works for an app with that identifier.
+        if self.options.mode == SignerMode::Certificate && self.options.custom_identifier.is_none()
+        {
+            self.options.custom_identifier = self
+                .provisioning_files
+                .first()
+                .and_then(MobileProvision::bundle_id)
+                .filter(|id| !id.contains('*'));
+        }
+
         if let Some(new_identifier) = self.options.custom_identifier.as_ref() {
             if let Some(orig_identifier) = identifier {
                 for embedded_bundle in &bundles {
@@ -240,6 +250,15 @@ impl Signer {
             .collect::<Vec<_>>();
         let signer_settings = &self.options;
 
+        // An unknown team is treated as free, which only requests what every team can use.
+        let is_free_team = session
+            .qh_list_teams()
+            .await?
+            .teams
+            .iter()
+            .find(|team| team.team_id == *team_id)
+            .is_none_or(|team| team.xcode_free_only);
+
         let bundle_arc = Arc::new(bundle.clone());
         let session_arc = Arc::new(session);
         let team_id_arc = Arc::new(team_id.clone());
@@ -285,7 +304,7 @@ impl Signer {
 
                 if let Some(e) = macho.entitlements().as_ref() {
                     session
-                        .v1_request_capabilities_for_entitlements(&team_id, &id, e)
+                        .v1_request_capabilities_for_entitlements(&team_id, &id, e, is_free_team)
                         .await?;
                 }
 

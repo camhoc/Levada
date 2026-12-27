@@ -1873,7 +1873,7 @@ checksum = "a4ae5f15dda3c708c0ade84bfee31ccab44a3da4f88015ed22f63732abe300c8"
 
 [[package]]
 name = "decompress"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ar",
  "bzip2 0.6.1",
@@ -5152,7 +5152,7 @@ dependencies = [
 
 [[package]]
 name = "omnisette"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "android-loader",
  "anyhow",
@@ -5618,13 +5618,14 @@ dependencies = [
 
 [[package]]
 name = "plume_core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes 0.9.0",
  "aes-gcm",
  "apple-codesign",
  "base64 0.22.1",
  "cbc 0.2.0",
+ "futures",
  "goblin",
  "hex",
  "hmac 0.13.0",
@@ -5654,11 +5655,11 @@ dependencies = [
 
 [[package]]
 name = "plume_gestalt"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "plume_store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "plume_core",
@@ -5669,7 +5670,7 @@ dependencies = [
 
 [[package]]
 name = "plume_utils"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "decompress",
  "flate2",
@@ -5681,6 +5682,7 @@ dependencies = [
  "plist",
  "plume_core",
  "plume_store",
+ "serde",
  "thiserror 2.0.18",
  "tokio",
  "uuid",
@@ -5689,7 +5691,7 @@ dependencies = [
 
 [[package]]
 name = "plumeimpactor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "auto-launcher",
  "chrono",
@@ -5710,9 +5712,13 @@ dependencies = [
  "plume_gestalt",
  "plume_store",
  "plume_utils",
+ "reqwest 0.13.3",
  "rfd",
  "rust-i18n",
  "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
  "single-instance",
  "thiserror 2.0.18",
  "tiny-skia",
@@ -5725,7 +5731,7 @@ dependencies = [
 
 [[package]]
 name = "plumesign"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",

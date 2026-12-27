@@ -9,7 +9,7 @@ mod tweak;
 use std::path::Path;
 
 pub use bundle::{Bundle, BundleType}; // Bundle helper
-pub use device::{Device, get_device_for_id, install_app_mac}; // Device helper
+pub use device::{Device, device_labels, get_device_for_id, install_app_mac}; // Device helper
 pub use options::{
     SignerApp, // Supported app types
     SignerAppReal,
@@ -19,7 +19,7 @@ pub use options::{
     SignerMode,        // Signing mode
     SignerOptions,     // Main
 };
-pub use package::Package; // Package helper
+pub use package::{Package, delete_after_finished}; // Package helper
 pub use signer::Signer; // Signer
 pub use tweak::Tweak; // Tweak helper
 

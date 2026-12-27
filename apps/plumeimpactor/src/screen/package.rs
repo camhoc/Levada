@@ -52,6 +52,7 @@ pub struct PackageScreen {
     package_icon_handle: Option<image::Handle>,
     custom_icon_path: Option<PathBuf>,
     custom_icon_handle: Option<image::Handle>,
+    has_own_certificate: bool,
 }
 
 impl PackageScreen {
@@ -70,6 +71,10 @@ impl PackageScreen {
             package_icon_handle,
             custom_icon_path,
             custom_icon_handle,
+            has_own_certificate: plume_core::own_certificate::profile(
+                &crate::subscriptions::own_certificate_dir(),
+            )
+            .is_some(),
         }
     }
 
@@ -352,6 +357,13 @@ impl PackageScreen {
     }
 
     fn view_options_column(&self) -> Element<'_, Message> {
+        let mut signing_modes = vec![SignerMode::Pem, SignerMode::Adhoc, SignerMode::None];
+        if self.has_own_certificate
+            || self.options.mode == SignerMode::Certificate
+        {
+            signing_modes.insert(1, SignerMode::Certificate);
+        }
+
         column![
             text(t!("options_general")).size(12),
             checkbox(self.options.features.support_minimum_os_version)
@@ -392,7 +404,7 @@ impl PackageScreen {
             .placeholder(t!("options_mode_desc")),
             text(t!("options_signing")).size(12),
             pick_list(
-                &[SignerMode::Pem, SignerMode::Adhoc, SignerMode::None][..],
+                signing_modes,
                 Some(self.options.mode),
                 Message::UpdateSignerMode
             )

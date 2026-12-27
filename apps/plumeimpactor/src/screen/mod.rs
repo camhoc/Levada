@@ -2,6 +2,7 @@ pub(crate) mod general;
 mod package;
 mod progress;
 pub(crate) mod settings;
+pub(crate) mod updates;
 mod utilties;
 mod windows;
 
@@ -17,6 +18,7 @@ use iced::{Element, Subscription, Task};
 
 use plume_store::AccountStore;
 use plume_utils::{Device, SignerOptions};
+use rust_i18n::t;
 
 use crate::subscriptions;
 use crate::tray::ImpactorTray;
@@ -78,6 +80,7 @@ pub enum Message {
     SettingsScreen(settings::Message),
     InstallerScreen(package::Message),
     ProgressScreen(progress::Message),
+    UpdatesScreen(updates::Message),
     CertificateResetRequested(crate::certificate_reset::ConfirmationRequest),
     ConfirmCertificateReset,
     CancelCertificateReset,
@@ -99,6 +102,7 @@ pub struct Impactor {
     pending_installation: bool,
     certificate_reset_queue: VecDeque<crate::certificate_reset::ConfirmationRequest>,
     selected_locale: Option<String>,
+    updates: updates::Updates,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +120,7 @@ enum ImpactorScreen {
     Settings(settings::SettingsScreen),
     Installer(package::PackageScreen),
     Progress(progress::ProgressScreen),
+    Updates,
 }
 
 impl Impactor {
@@ -151,14 +156,55 @@ impl Impactor {
                 pending_installation: false,
                 certificate_reset_queue: VecDeque::new(),
                 selected_locale,
+                updates: updates::Updates::default(),
             },
             open_task,
         )
     }
 
     fn init_account_store_sync() -> AccountStore {
-        let path = defaults::get_data_path().join("accounts.json");
-        AccountStore::load_sync(&Some(path)).unwrap_or_default()
+        subscriptions::load_store().unwrap_or_else(|e| {
+            log::error!("Failed to load the accounts: {e}");
+            AccountStore::default()
+        })
+    }
+
+    /// Changes what is stored now rather than our copy: installs and refreshes write to it from
+    /// their own threads, and saving our copy would undo that.
+    fn change_store(
+        &mut self,
+        change: impl FnOnce(&mut AccountStore) -> Result<(), plume_core::Error>,
+    ) {
+        let result = subscriptions::load_store().and_then(|mut store| {
+            let result = change(&mut store).map_err(|e| e.to_string());
+            self.account_store = Some(store);
+            result
+        });
+        if let Err(e) = result {
+            log::error!("Failed to save a change: {e}");
+        }
+    }
+
+    /// Gives the refresh daemon the best connection to a device. One that is on both USB and
+    /// Wi-Fi is listed twice, and stays available when one of them goes away.
+    fn sync_daemon_device(&self, udid: &str) {
+        let Some(Ok(mut daemon_devices)) = REFRESH_DAEMON_DEVICES.get().map(|d| d.lock()) else {
+            return;
+        };
+        let best = self
+            .devices
+            .iter()
+            .filter(|device| device.udid == udid)
+            .max_by_key(|device| {
+                device
+                    .usbmuxd_device
+                    .as_ref()
+                    .is_some_and(|d| d.connection_type == idevice::usbmuxd::Connection::Usb)
+            });
+        match best {
+            Some(device) => daemon_devices.insert(udid.to_string(), device.clone()),
+            None => daemon_devices.remove(udid),
+        };
     }
 
     fn respond_to_next_certificate_reset(&mut self, accepted: bool) {
@@ -179,8 +225,9 @@ impl Impactor {
                 self.selected_device = self
                     .devices
                     .iter()
-                    .find(|d| d.to_string() == value)
-                    .cloned();
+                    .zip(plume_utils::device_labels(&self.devices))
+                    .find(|(_, label)| *label == value)
+                    .map(|(device, _)| device.clone());
 
                 if let ImpactorScreen::Utilities(_) = self.current_screen {
                     let rppairing_enabled = match &self.current_screen {
@@ -206,11 +253,7 @@ impl Impactor {
                     }
                 }
 
-                if let Some(daemon_devices) = REFRESH_DAEMON_DEVICES.get() {
-                    if let Ok(mut devices) = daemon_devices.lock() {
-                        devices.insert(device.udid.clone(), device.clone());
-                    }
-                }
+                self.sync_daemon_device(&device.udid);
 
                 if let ImpactorScreen::Utilities(_) = self.current_screen {
                     let rppairing_enabled = match &self.current_screen {
@@ -240,10 +283,8 @@ impl Impactor {
                     self.selected_device = self.devices.first().cloned();
                 }
 
-                if let (Some(udid), Some(daemon_devices)) = (udid, REFRESH_DAEMON_DEVICES.get()) {
-                    if let Ok(mut devices) = daemon_devices.lock() {
-                        devices.remove(&udid);
-                    }
+                if let Some(udid) = udid {
+                    self.sync_daemon_device(&udid);
                 }
 
                 if let ImpactorScreen::Utilities(_) = self.current_screen {
@@ -300,6 +341,7 @@ impl Impactor {
                     ImpactorScreen::Installer(_) => ImpactorScreenType::Progress,
                     ImpactorScreen::Settings(_) => return Task::none(),
                     ImpactorScreen::Progress(_) => return Task::none(),
+                    ImpactorScreen::Updates => return Task::none(),
                 };
 
                 self.navigate_to_screen(next_screen);
@@ -307,7 +349,7 @@ impl Impactor {
             }
             Message::PreviousScreen => match &self.current_screen {
                 ImpactorScreen::Main(_) => Task::none(),
-                ImpactorScreen::Utilities(_) => {
+                ImpactorScreen::Utilities(_) | ImpactorScreen::Updates => {
                     self.navigate_to_screen(ImpactorScreenType::Main);
                     Task::none()
                 }
@@ -467,6 +509,8 @@ impl Impactor {
                         self.current_screen = ImpactorScreen::Installer(
                             package::PackageScreen::new(Some(package), options),
                         );
+                    } else if let general::Message::NavigateToUpdates = msg {
+                        self.current_screen = ImpactorScreen::Updates;
                     } else if let general::Message::NavigateToUtilities = msg {
                         let rppairing_enabled = match &self.current_screen {
                             ImpactorScreen::Utilities(screen) => screen.rppairing_enabled,
@@ -482,9 +526,29 @@ impl Impactor {
 
                     task
                 } else {
+                    // The user left while the package was loading.
+                    if let general::Message::NavigateToInstaller(package) = &msg {
+                        if plume_utils::delete_after_finished() {
+                            package.clone().remove_package_stage();
+                        }
+                    }
+                    // Settings return to the page they were opened from.
+                    if let Some(ImpactorScreen::Main(screen)) = self.previous_screen.as_deref_mut()
+                    {
+                        match msg {
+                            general::Message::NavigateToInstaller(_) => {
+                                *screen = general::GeneralScreen::new();
+                            }
+                            general::Message::LoadFailed(_) => {
+                                return screen.update(msg).map(Message::MainScreen);
+                            }
+                            _ => {}
+                        }
+                    }
                     Task::none()
                 }
             }
+            Message::UpdatesScreen(msg) => self.update_updates(msg),
             Message::UtilitiesScreen(msg) => {
                 if let ImpactorScreen::Utilities(ref mut screen) = self.current_screen {
                     screen.update(msg).map(Message::UtilitiesScreen)
@@ -502,23 +566,25 @@ impl Impactor {
                             task.map(move |msg| Message::LoginWindowMessage(id, msg))
                         }
                         settings::Message::SelectAccount(index) => {
-                            if let Some(store) = &mut self.account_store {
+                            self.change_store(|store| {
                                 let mut emails: Vec<_> = store.accounts().keys().cloned().collect();
                                 emails.sort();
-                                if let Some(email) = emails.get(index) {
-                                    let _ = store.account_select_sync(email);
+                                match emails.get(index) {
+                                    Some(email) => store.account_select_sync(email),
+                                    None => Ok(()),
                                 }
-                            }
+                            });
                             Task::none()
                         }
                         settings::Message::RemoveAccount(index) => {
-                            if let Some(store) = &mut self.account_store {
+                            self.change_store(|store| {
                                 let mut emails: Vec<_> = store.accounts().keys().cloned().collect();
                                 emails.sort();
-                                if let Some(email) = emails.get(index) {
-                                    let _ = store.accounts_remove_sync(email);
+                                match emails.get(index) {
+                                    Some(email) => crate::refresh::remove_account(store, email),
+                                    None => Ok(()),
                                 }
-                            }
+                            });
                             Task::none()
                         }
                         settings::Message::ExportP12 => {
@@ -585,16 +651,11 @@ impl Impactor {
                             screen.update(msg).map(Message::SettingsScreen)
                         }
                         settings::Message::SelectTeam(ref email, ref team_id) => {
-                            if let Some(store) = &mut self.account_store {
-                                if let Err(e) =
-                                    store.update_account_team_sync(email, team_id.clone())
-                                {
-                                    log::error!("Failed to update team: {:?}", e);
-                                } else {
-                                    self.account_store = Some(Self::init_account_store_sync());
-                                }
-                            }
-                            screen.update(msg).map(Message::SettingsScreen)
+                            let task = screen.update(msg.clone()).map(Message::SettingsScreen);
+                            self.change_store(|store| {
+                                store.update_account_team_sync(email, team_id.clone())
+                            });
+                            task
                         }
                         settings::Message::SelectLocale(choice) => {
                             self.selected_locale = choice.clone();
@@ -603,11 +664,7 @@ impl Impactor {
                                 .or_else(|| current_locale::current_locale().ok())
                                 .unwrap_or_else(|| "en".to_string());
                             rust_i18n::set_locale(&effective);
-                            if let Some(store) = &mut self.account_store {
-                                if let Err(err) = store.set_locale_sync(choice) {
-                                    log::error!("Failed to persist locale: {err}");
-                                }
-                            }
+                            self.change_store(|store| store.set_locale_sync(choice));
                             Task::none()
                         }
                         _ => screen.update(msg).map(Message::SettingsScreen),
@@ -667,7 +724,6 @@ impl Impactor {
             Message::RefreshAppNow { udid, app_path } => {
                 if let Some(daemon_devices) = REFRESH_DAEMON_DEVICES.get() {
                     let daemon_devices = daemon_devices.clone();
-                    let store_opt = self.account_store.clone();
 
                     std::thread::spawn(move || {
                         let rt = tokio::runtime::Builder::new_current_thread()
@@ -675,106 +731,40 @@ impl Impactor {
                             .build()
                             .unwrap();
 
-                        rt.block_on(async move {
-                            if let Some(store) = store_opt {
-                                if let Some(refresh_device) = store.get_refresh_device(&udid) {
-                                    if let Some(app) = refresh_device
-                                        .apps
-                                        .iter()
-                                        .find(|a| a.path.to_string_lossy() == app_path)
-                                    {
-                                        let start = std::time::Instant::now();
-                                        let timeout = std::time::Duration::from_secs(60);
-
-                                        log::info!(
-                                            "Attempting to refresh app at {:?} on device {}, waiting...",
-                                            app.path, udid
-                                        );
-
-                                        let device_opt = loop {
-                                            if start.elapsed() > timeout {
-                                                log::error!("Timeout waiting for device {}", udid);
-                                                break None;
-                                            }
-
-                                            if let Ok(devices) = daemon_devices.lock() {
-                                                if let Some(dev) = devices.get(&udid) {
-                                                    break Some(dev.clone());
-                                                }
-                                            }
-                                            tokio::time::sleep(std::time::Duration::from_secs(1))
-                                                .await;
-                                        };
-
-                                        if let Some(device) = device_opt {
-                                            let daemon = crate::refresh::RefreshDaemon::new();
-                                            if let Err(e) = daemon
-                                                .refresh_app(&store, refresh_device, app, &device)
-                                                .await
-                                            {
-                                                log::error!(
-                                                    "Failed to refresh app at {:?} on device {}: {}",
-                                                    app.path,
-                                                    udid,
-                                                    e
-                                                );
-                                                notify_rust::Notification::new()
-                                                    .summary(crate::APP_NAME)
-                                                    .body(&format!(
-                                                        "Failed to refresh {} for {}: {}",
-                                                        app.name.as_deref().unwrap_or("???"),
-                                                        &refresh_device.name,
-                                                        e
-                                                    ))
-                                                    .show()
-                                                    .ok();
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        });
+                        rt.block_on(refresh_now(daemon_devices, udid, app_path));
                     });
                 }
                 Task::done(Message::UpdateTrayMenu)
             }
             Message::ForgetApp { udid, app_path } => {
-                if let Some(store) = &mut self.account_store {
-                    if let Some(mut refresh_device) = store.get_refresh_device(&udid).cloned() {
-                        if let Some(app) = refresh_device
-                            .apps
-                            .iter()
-                            .find(|a| a.path.to_string_lossy() == app_path)
-                        {
-                            let app_path_buf = app.path.clone();
-                            std::thread::spawn(move || {
-                                if app_path_buf.exists() {
-                                    if let Err(e) = std::fs::remove_dir_all(&app_path_buf) {
-                                        log::error!(
-                                            "Failed to delete app at {:?}: {}",
-                                            app_path_buf,
-                                            e
-                                        );
-                                    } else {
-                                        log::info!("Deleted app at {:?}", app_path_buf);
-                                    }
-                                }
-                            });
-                        }
+                self.change_store(|store| {
+                    let Some(mut refresh_device) = store.get_refresh_device(&udid).cloned() else {
+                        return Ok(());
+                    };
+                    let (forgotten, kept): (Vec<_>, Vec<_>) = refresh_device
+                        .apps
+                        .into_iter()
+                        .partition(|app| app.path.to_string_lossy() == app_path);
+                    refresh_device.apps = kept;
 
-                        refresh_device
-                            .apps
-                            .retain(|a| a.path.to_string_lossy() != app_path);
-
-                        if refresh_device.apps.is_empty() {
-                            let _ = store.remove_refresh_device_sync(&udid);
-                        } else {
-                            let _ = store.add_or_update_refresh_device_sync(refresh_device);
-                        }
-
-                        self.account_store = Some(Self::init_account_store_sync());
+                    if refresh_device.apps.is_empty() {
+                        store.remove_refresh_device_sync(&udid)?;
+                    } else {
+                        store.add_or_update_refresh_device_sync(refresh_device)?;
                     }
-                }
+
+                    std::thread::spawn(move || {
+                        for app in forgotten {
+                            match std::fs::remove_dir_all(&app.path) {
+                                Ok(()) => log::info!("Deleted app at {:?}", app.path),
+                                Err(e) => {
+                                    log::error!("Failed to delete app at {:?}: {e}", app.path)
+                                }
+                            }
+                        }
+                    });
+                    Ok(())
+                });
                 Task::done(Message::UpdateTrayMenu)
             }
             Message::UpdateTrayMenu => {
@@ -796,6 +786,190 @@ impl Impactor {
             }
             Message::StartInstallation => Task::none(),
         }
+    }
+
+    fn update_updates(&mut self, message: updates::Message) -> Task<Message> {
+        use updates::Message as Updates;
+
+        match message {
+            Updates::EditLink(link) => self.updates.link = link,
+            Updates::AddSource => match crate::updates::normalize_url(&self.updates.link) {
+                Ok(url) => {
+                    self.updates.link.clear();
+                    self.updates.error = None;
+                    self.change_store(|store| store.source_add_sync(url));
+                    return self.update_updates(Updates::Check);
+                }
+                Err(e) => self.updates.error = Some(e),
+            },
+            Updates::RemoveSource(url) => {
+                self.updates.sources.retain(|source| source.url != url);
+                self.updates.failed.retain(|(failed, _)| *failed != url);
+                self.change_store(|store| store.source_remove_sync(&url));
+            }
+            Updates::Check => {
+                let urls = self.source_urls();
+                if self.updates.checking || urls.is_empty() {
+                    return Task::none();
+                }
+                self.updates.checking = true;
+                return background(move |tx| async move {
+                    let results = futures::future::join_all(urls.into_iter().map(|url| async {
+                        let result = crate::updates::fetch(&url).await;
+                        (url, result)
+                    }))
+                    .await;
+                    let _ = tx.unbounded_send(Updates::Checked(results));
+                });
+            }
+            Updates::Checked(results) => {
+                self.updates.checking = false;
+                let urls = self.source_urls();
+                let missed = urls
+                    .iter()
+                    .any(|url| !results.iter().any(|(checked, _)| checked == url));
+
+                self.updates.failed.clear();
+                for (url, result) in results {
+                    if !urls.contains(&url) {
+                        continue;
+                    }
+                    match result {
+                        Ok(source) => {
+                            self.updates.sources.retain(|source| source.url != url);
+                            self.updates.sources.push(source);
+                        }
+                        Err(e) => {
+                            log::warn!("Failed to check an app source: {e}");
+                            self.updates.failed.push((url, e));
+                        }
+                    }
+                }
+                self.announce_updates();
+
+                // A source was added while the others were being checked.
+                if missed {
+                    return self.update_updates(Updates::Check);
+                }
+            }
+            Updates::Get(app, install) => {
+                if self.updates.download.is_some() {
+                    return Task::none();
+                }
+                self.updates.download = Some((app.name.clone(), 0));
+                self.updates.error = None;
+                return background(move |tx| async move {
+                    let result = crate::updates::download(&app, |percent| {
+                        let _ = tx.unbounded_send(Updates::Progress(percent));
+                    })
+                    .await;
+                    let _ = tx.unbounded_send(Updates::Downloaded(result, install));
+                });
+            }
+            Updates::Progress(percent) => {
+                if let Some((_, current)) = &mut self.updates.download {
+                    *current = percent;
+                }
+            }
+            Updates::Downloaded(result, install) => {
+                self.updates.download = None;
+                match result {
+                    Ok(package) => {
+                        if let Some((old, _)) = self.updates.ready.replace((package, install)) {
+                            old.remove_package_stage();
+                        }
+                        // Elsewhere, the user finds it on the updates page when they return.
+                        if matches!(self.current_screen, ImpactorScreen::Updates) {
+                            self.open_downloaded();
+                        }
+                    }
+                    Err(e) => self.updates.error = Some(e),
+                }
+            }
+            Updates::Open => self.open_downloaded(),
+            Updates::Back => return Task::done(Message::PreviousScreen),
+        }
+        Task::none()
+    }
+
+    fn source_urls(&self) -> Vec<String> {
+        self.account_store
+            .as_ref()
+            .map(|store| store.sources().to_vec())
+            .unwrap_or_default()
+    }
+
+    fn update_count(&self) -> usize {
+        self.account_store
+            .as_ref()
+            .map_or(0, |store| self.updates.available(store).count())
+    }
+
+    /// Shows one notification for each new version.
+    fn announce_updates(&mut self) {
+        let Some(store) = &self.account_store else {
+            return;
+        };
+        let updates: Vec<_> = self
+            .updates
+            .available(store)
+            .map(|(app, install)| {
+                let key = (
+                    install.udid.clone(),
+                    install.bundle_id.clone(),
+                    app.version.clone(),
+                );
+                let text = t!(
+                    "updates_notification",
+                    name = app.name,
+                    version = app.version
+                );
+                (key, text.to_string())
+            })
+            .collect();
+
+        for (key, text) in updates {
+            if self.updates.announced.insert(key) {
+                std::thread::spawn(move || {
+                    notify_rust::Notification::new()
+                        .summary(crate::APP_NAME)
+                        .body(&text)
+                        .show()
+                        .ok();
+                });
+            }
+        }
+    }
+
+    /// Opens the install page for the downloaded app, set up as it was installed before.
+    fn open_downloaded(&mut self) {
+        let Some((package, install)) = self.updates.ready.take() else {
+            return;
+        };
+        let mut options = SignerOptions::default();
+        package.load_into_signer_options(&mut options);
+
+        if let Some(install) = install {
+            if let Some(device) = self.devices.iter().find(|d| d.udid == install.udid) {
+                self.selected_device = Some(device.clone());
+            }
+            // Another account can't replace the app, it would install a second copy.
+            if let Some(email) = &install.account {
+                self.change_store(|store| match store.get_account(email) {
+                    Some(_) => store.account_select_sync(email),
+                    None => Ok(()),
+                });
+            }
+            let selected = self
+                .account_store
+                .as_ref()
+                .and_then(|store| store.selected_account())
+                .map(|account| account.email().clone());
+            options = crate::updates::options_for_update(&install, options, selected.as_deref());
+        }
+
+        self.current_screen =
+            ImpactorScreen::Installer(package::PackageScreen::new(Some(package), options));
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -856,6 +1030,7 @@ impl Impactor {
             relaunch_subscription,
             close_subscription,
             tab_subscription,
+            subscriptions::update_check_subscription(),
         ])
     }
 
@@ -883,7 +1058,9 @@ impl Impactor {
 
     fn view_current_screen(&self, has_device: bool) -> Element<'_, Message> {
         match &self.current_screen {
-            ImpactorScreen::Main(screen) => screen.view().map(Message::MainScreen),
+            ImpactorScreen::Main(screen) => {
+                screen.view(self.update_count()).map(Message::MainScreen)
+            },
             ImpactorScreen::Utilities(screen) => screen.view().map(Message::UtilitiesScreen),
             ImpactorScreen::Settings(screen) => screen
                 .view(&self.account_store, &self.selected_locale)
@@ -892,12 +1069,21 @@ impl Impactor {
                 screen.view(has_device).map(Message::InstallerScreen)
             }
             ImpactorScreen::Progress(screen) => screen.view().map(Message::ProgressScreen),
+            ImpactorScreen::Updates => self
+                .updates
+                .view(self.account_store.as_ref(), &self.devices)
+                .map(Message::UpdatesScreen),
         }
     }
 
     fn view_top_bar(&self) -> Element<'_, Message> {
-        let device_names: Vec<String> = self.devices.iter().map(|d| d.to_string()).collect();
-        let selected_device_name = self.selected_device.as_ref().map(|d| d.to_string());
+        let device_names = plume_utils::device_labels(&self.devices);
+        let selected_device_name = self.selected_device.as_ref().and_then(|selected| {
+            self.devices
+                .iter()
+                .position(|device| device.device_id == selected.device_id)
+                .map(|index| device_names[index].clone())
+        });
         let placeholder_str = selected_device_name
             .as_ref()
             .map(String::as_str)
@@ -907,7 +1093,10 @@ impl Impactor {
             button(appearance::icon(appearance::CHEVRON_BACK))
                 .on_press(Message::PreviousScreen)
                 .style(appearance::s_button)
-        } else if matches!(self.current_screen, ImpactorScreen::Utilities(_)) {
+        } else if matches!(
+            self.current_screen,
+            ImpactorScreen::Utilities(_) | ImpactorScreen::Updates
+        ) {
             button(appearance::icon(appearance::CHEVRON_BACK))
                 .on_press(Message::PreviousScreen)
                 .style(appearance::s_button)
@@ -1015,7 +1204,7 @@ impl Impactor {
     }
 
     fn cleanup_package_stage(installer: &package::PackageScreen) {
-        if std::env::var("PLUME_DELETE_AFTER_FINISHED").is_ok() {
+        if !plume_utils::delete_after_finished() {
             return;
         }
         if let Some(package) = installer.selected_package.clone() {
@@ -1035,7 +1224,6 @@ impl Impactor {
                 .account_store
                 .as_ref()
                 .and_then(|s| s.selected_account().cloned());
-            let mut store = self.account_store.clone();
 
             let (tx, rx) = std::sync::mpsc::channel();
             let progress_rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
@@ -1062,7 +1250,6 @@ impl Impactor {
                         device.as_ref(),
                         &options,
                         account.as_ref(),
-                        store.as_mut(),
                         &tx,
                     )
                     .await
@@ -1081,5 +1268,75 @@ impl Impactor {
         } else {
             Task::none()
         }
+    }
+}
+
+/// Runs work that needs its own runtime, and passes on the messages it sends.
+fn background<F>(
+    work: impl FnOnce(iced::futures::channel::mpsc::UnboundedSender<updates::Message>) -> F
+    + Send
+    + 'static,
+) -> Task<Message>
+where
+    F: Future<Output = ()>,
+{
+    let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(work(tx));
+    });
+    Task::run(rx, Message::UpdatesScreen)
+}
+
+/// Refreshes one app because the user asked, waiting a minute for its device to show up.
+async fn refresh_now(
+    daemon_devices: crate::refresh::ConnectedDevices,
+    udid: String,
+    app_path: String,
+) {
+    let store = match subscriptions::load_store() {
+        Ok(store) => store,
+        Err(e) => {
+            log::error!("Failed to load the accounts: {e}");
+            return;
+        }
+    };
+    let Some(refresh_device) = store.get_refresh_device(&udid) else {
+        return;
+    };
+    let Some(app) = refresh_device
+        .apps
+        .iter()
+        .find(|app| app.path.to_string_lossy() == app_path)
+    else {
+        return;
+    };
+
+    log::info!("Waiting for device {udid} to refresh {:?}", app.path);
+    let start = std::time::Instant::now();
+    let device = loop {
+        let found = daemon_devices
+            .lock()
+            .ok()
+            .and_then(|devices| devices.get(&udid).cloned());
+        if let Some(device) = found {
+            break device;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(60) {
+            crate::refresh::notify_failure(app, refresh_device, "the device is not connected");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    };
+
+    if let Err(e) = crate::refresh::RefreshDaemon::new()
+        .refresh_app(&store, refresh_device, app, &device)
+        .await
+    {
+        log::error!("Failed to refresh {:?} on device {udid}: {e}", app.path);
+        crate::refresh::notify_failure(app, refresh_device, &e);
     }
 }

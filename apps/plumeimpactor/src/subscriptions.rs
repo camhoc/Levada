@@ -5,8 +5,9 @@ use tray_icon::{TrayIconEvent, menu::MenuEvent};
 
 use crate::{
     defaults::get_data_path,
-    screen::{Message, general},
+    screen::{Message, general, updates},
 };
+use rust_i18n::t;
 use plume_utils::{Bundle, Device, PlistInfoTrait};
 
 pub(crate) fn device_listener() -> Subscription<Message> {
@@ -279,13 +280,13 @@ pub(crate) async fn run_installation(
     device: Option<&Device>,
     options: &plume_utils::SignerOptions,
     account: Option<&plume_store::GsaAccount>,
-    mut store: Option<&mut plume_store::AccountStore>,
     tx: &std::sync::mpsc::Sender<(String, i32)>,
 ) -> Result<(), String> {
     use plume_core::{AnisetteConfiguration, CertificateIdentity, developer::DeveloperSession};
     use plume_utils::{Signer, SignerInstallMode, SignerMode};
 
     let package_file: Bundle;
+    let mut certificate_serial = None;
     let mut options = options.clone();
     let send = |msg: String, progress: i32| {
         let _ = tx.send((msg, progress));
@@ -345,6 +346,7 @@ pub(crate) async fn run_installation(
             )
             .await
             .map_err(|e| e.to_string())?;
+            certificate_serial = identity.serial_number.clone();
 
             send("Ensuring device is registered...".to_string(), 30);
 
@@ -379,10 +381,20 @@ pub(crate) async fn run_installation(
             options = signer.options.clone();
             package_file = bundle;
         }
-        SignerMode::Adhoc => {
+        SignerMode::Adhoc | SignerMode::Certificate => {
             send("Extracting package...".to_string(), 50);
 
-            let mut signer = Signer::new(None, options.clone());
+            let mut signer = if options.mode == SignerMode::Certificate {
+                let (identity, profile) =
+                    plume_core::own_certificate::load(&own_certificate_dir())
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| t!("certificate_missing").to_string())?;
+                let mut signer = Signer::new(Some(identity), options.clone());
+                signer.provisioning_files.push(profile);
+                signer
+            } else {
+                Signer::new(None, options.clone())
+            };
 
             let bundle = package.get_package_bundle().map_err(|e| e.to_string())?;
 
@@ -400,7 +412,7 @@ pub(crate) async fn run_installation(
             options = signer.options.clone();
             package_file = bundle;
         }
-        _ => {
+        SignerMode::None => {
             send("Extracting package...".to_string(), 50);
 
             let bundle = package.get_package_bundle().map_err(|e| e.to_string())?;
@@ -432,12 +444,15 @@ pub(crate) async fn run_installation(
                             options.custom_identifier.as_ref(),
                             options.app.pairing_file_path(),
                         ) {
-                            let _ = dev
+                            if let Err(e) = dev
                                 .install_pairing_record(
                                     custom_identifier,
                                     &pairing_file_bundle_path,
                                 )
-                                .await;
+                                .await
+                            {
+                                log::warn!("Failed to add the pairing file: {e}");
+                            }
                         }
                     }
                 } else {
@@ -477,90 +492,171 @@ pub(crate) async fn run_installation(
         }
     }
 
-    if options.refresh && options.mode == SignerMode::Pem {
-        send("Saving for refresh...".to_string(), 75);
-        let path = get_data_path().join("refresh_store");
-        tokio::fs::create_dir_all(&path)
-            .await
-            .map_err(|e| e.to_string())?;
+    if let (Some(dev), SignerInstallMode::Install) = (device, options.install_mode) {
+        let account = account.filter(|_| options.mode == SignerMode::Pem);
 
-        let original_name = package_file
-            .bundle_dir()
-            .file_name()
-            .unwrap()
-            .to_string_lossy();
-        let uuid = uuid::Uuid::new_v4();
-        let dest_name = if let Some(dot_pos) = original_name.rfind('.') {
-            let (name, ext) = original_name.split_at(dot_pos);
-            format!("{}-{}{}", name, uuid, ext)
-        } else {
-            format!("{}-{}", original_name, uuid)
-        };
-        let dest_path = path.join(dest_name);
+        if let (true, Some(account)) = (options.refresh, account) {
+            send("Saving for refresh...".to_string(), 95);
+            save_for_refresh(&package_file, dev, &options, account, certificate_serial).await?;
+        }
 
-        plume_utils::copy_dir_recursively(&package_file.bundle_dir(), &dest_path)
-            .await
-            .map_err(|e| e.to_string())?;
-
-        if let (Some(dev), Some(account), Some(store)) = (&device, &account, store.as_mut()) {
-            let embedded_prov_path = dest_path.join("embedded.mobileprovision");
-
-            let provision_path = if embedded_prov_path.exists() {
-                Some(embedded_prov_path)
-            } else {
-                None
-            };
-
-            if let Some(prov_path) = provision_path {
-                use plume_core::MobileProvision;
-
-                if let Ok(provision) = MobileProvision::load_with_path(&prov_path) {
-                    let expiration_date = provision.expiration_date().clone();
-                    let scheduled_refresh = expiration_date
-                        .to_xml_format()
-                        .parse::<chrono::DateTime<chrono::Utc>>()
-                        .unwrap_or_else(|_| chrono::Utc::now() + chrono::Duration::days(4));
-                    let scheduled_refresh = scheduled_refresh - chrono::Duration::days(3);
-
-                    let refresh_app = plume_store::RefreshApp {
-                        name: package_file.get_name(),
-                        bundle_id: package_file.get_bundle_identifier(),
-                        path: dest_path.clone(),
-                        scheduled_refresh,
-                    };
-
-                    let mut refresh_device = store
-                        .get_refresh_device(&dev.udid)
-                        .cloned()
-                        .unwrap_or_else(|| plume_store::RefreshDevice {
-                            udid: dev.udid.clone(),
-                            name: dev.name.clone(),
-                            account: account.email().clone(),
-                            apps: Vec::new(),
-                            is_mac: dev.is_mac,
-                        });
-
-                    if let Some(existing_app) = refresh_device
-                        .apps
-                        .iter_mut()
-                        .find(|a| a.bundle_id == refresh_app.bundle_id)
-                    {
-                        *existing_app = refresh_app;
-                    } else {
-                        refresh_device.apps.push(refresh_app);
-                    }
-
-                    store
-                        .add_or_update_refresh_device_sync(refresh_device)
-                        .map_err(|e| e.to_string())?;
-                }
-            }
+        // The app is on the device already, so this must not fail the installation.
+        if let Err(e) = remember_install(package, &package_file, dev, &options, account) {
+            log::warn!("Failed to remember the installed app: {e}");
         }
     }
 
     send("Finished!".to_string(), 100);
 
     Ok(())
+}
+
+/// Keeps a signed copy of the app and schedules its refresh.
+async fn save_for_refresh(
+    bundle: &Bundle,
+    device: &Device,
+    options: &plume_utils::SignerOptions,
+    account: &plume_store::GsaAccount,
+    certificate_serial: Option<String>,
+) -> Result<(), String> {
+    let refresh_store = get_data_path().join("refresh_store");
+    tokio::fs::create_dir_all(&refresh_store)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let original_name = bundle
+        .bundle_dir()
+        .file_name()
+        .ok_or("The app has no folder name")?
+        .to_string_lossy();
+    let uuid = uuid::Uuid::new_v4();
+    let dest_name = match original_name.rsplit_once('.') {
+        Some((name, ext)) => format!("{name}-{uuid}.{ext}"),
+        None => format!("{original_name}-{uuid}"),
+    };
+    let path = refresh_store.join(dest_name);
+
+    plume_utils::copy_dir_recursively(bundle.bundle_dir(), &path)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let provision =
+        plume_core::MobileProvision::load_with_path(path.join("embedded.mobileprovision"))
+            .map_err(|e| format!("Failed to load the profile for refreshing: {e}"))?;
+    let expiration = provision
+        .expiration_date()
+        .to_xml_format()
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .unwrap_or_else(|_| chrono::Utc::now() + chrono::Duration::days(4));
+
+    let app = plume_store::RefreshApp {
+        name: bundle.get_name(),
+        bundle_id: bundle.get_bundle_identifier(),
+        path,
+        scheduled_refresh: expiration - chrono::Duration::days(3),
+        account: Some(account.email().clone()),
+        single_profile: options.embedding.single_profile,
+        certificate_serial,
+    };
+
+    // Installing takes a while, so add to what is stored now.
+    let mut store = load_store()?;
+    let mut refresh_device = store
+        .get_refresh_device(&device.udid)
+        .cloned()
+        .unwrap_or_else(|| plume_store::RefreshDevice {
+            udid: device.udid.clone(),
+            name: device.name.clone(),
+            account: account.email().clone(),
+            apps: Vec::new(),
+            is_mac: device.is_mac,
+        });
+    let replaced = refresh_device
+        .apps
+        .iter_mut()
+        .find(|existing| existing.bundle_id == app.bundle_id);
+    let old_copy = match replaced {
+        Some(existing) => Some(std::mem::replace(existing, app).path),
+        None => {
+            refresh_device.apps.push(app);
+            None
+        }
+    };
+    store
+        .add_or_update_refresh_device_sync(refresh_device)
+        .map_err(|e| e.to_string())?;
+
+    if let Some(old_copy) = old_copy.filter(|path| path.starts_with(&refresh_store)) {
+        tokio::fs::remove_dir_all(old_copy).await.ok();
+    }
+    Ok(())
+}
+
+/// Records what was installed, so a newer version can be offered and installed over it.
+fn remember_install(
+    package: &plume_utils::Package,
+    bundle: &Bundle,
+    device: &Device,
+    options: &plume_utils::SignerOptions,
+    account: Option<&plume_store::GsaAccount>,
+) -> Result<(), String> {
+    let (Some(source_id), Some(bundle_id), Some(version)) = (
+        package.get_bundle_identifier(),
+        bundle.get_bundle_identifier(),
+        package.get_version(),
+    ) else {
+        return Ok(());
+    };
+    let install = plume_store::InstalledApp {
+        udid: device.udid.clone(),
+        device: device.name.clone(),
+        bundle_id,
+        name: bundle.get_name().unwrap_or_else(|| source_id.clone()),
+        source_id,
+        version,
+        build: package.get_build_version(),
+        account: account.map(|account| account.email().clone()),
+        options: serde_json::to_value(options).map_err(|e| e.to_string())?,
+    };
+    load_store()?
+        .install_add_sync(install)
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn load_store() -> Result<plume_store::AccountStore, String> {
+    plume_store::AccountStore::load_or_recover_sync(&get_data_path().join("accounts.json"))
+        .map_err(|e| e.to_string())
+}
+
+/// Where the certificate that the user imported is kept.
+pub(crate) fn own_certificate_dir() -> std::path::PathBuf {
+    get_data_path().join("keys").join("own")
+}
+
+/// Asks the sources for a check now and then. The first one is right after launch.
+pub(crate) fn update_check_subscription() -> Subscription<Message> {
+    Subscription::run(|| {
+        iced::stream::channel(
+            1,
+            |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
+                use iced::futures::{SinkExt, StreamExt};
+                let (tx, mut rx) = iced::futures::channel::mpsc::unbounded::<Message>();
+
+                std::thread::spawn(move || {
+                    while tx
+                        .unbounded_send(Message::UpdatesScreen(updates::Message::Check))
+                        .is_ok()
+                    {
+                        std::thread::sleep(std::time::Duration::from_secs(6 * 60 * 60));
+                    }
+                });
+
+                while let Some(message) = rx.next().await {
+                    let _ = output.send(message).await;
+                }
+            },
+        )
+    })
 }
 
 #[allow(dead_code)]
@@ -612,26 +708,14 @@ pub(crate) async fn export_certificate(account: plume_store::GsaAccount) -> Resu
         return Err("Missing p12 data".to_string());
     };
 
-    let archive_path =
-        crate::defaults::get_data_path().join(format!("{}_certificate.p12", team_id));
-    tokio::fs::write(&archive_path, p12_data)
-        .await
-        .map_err(|e| e.to_string())?;
-
     let file = rfd::AsyncFileDialog::new()
         .set_title("Save Certificate As")
-        .set_file_name(
-            archive_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("certificate.p12"),
-        )
+        .set_file_name(format!("{}_certificate.p12", team_id))
         .save_file()
         .await;
 
     if let Some(save_path) = file {
-        tokio::fs::copy(&archive_path, &save_path.path())
-            .await
+        plume_core::write_private(save_path.path(), &p12_data)
             .map_err(|e| e.to_string())?;
     }
 

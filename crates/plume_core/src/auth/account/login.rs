@@ -6,12 +6,12 @@ use srp::groups::G2048;
 
 use crate::Error;
 
-use crate::auth::account::{check_error, parse_response};
+use crate::auth::account::{check_error, field, parse_response};
 use crate::auth::anisette_data::AnisetteData;
 use crate::auth::{
     Account, ChallengeRequest, ChallengeRequestBody, GSA_ENDPOINT, InitRequest, InitRequestBody,
     LoginState, RequestHeader, TrustedPhoneNumber, TwoFactorAction, TwoFactorMethod,
-    TwoFactorRequest,
+    TwoFactorRequest, header_value,
 };
 
 /// Apple's code for a sign-in whose anisette identity it won't accept. It refuses some new ones at
@@ -19,35 +19,6 @@ use crate::auth::{
 const IDENTITY_REFUSED: i64 = -29004;
 /// How many identities to try for one sign-in.
 const MAX_IDENTITIES: u32 = 4;
-
-#[macro_export]
-macro_rules! plist_get_string {
-    ($base:expr, $( $path:literal )+, $final_key:literal) => {{
-        let mut current_val = $base;
-        $(
-            current_val = current_val
-                .get($path)
-                .expect(concat!("Missing dictionary key: ", $path))
-                .as_dictionary()
-                .expect(concat!("Key value is not a dictionary: ", $path));
-        )+
-        current_val
-            .get($final_key)
-            .expect(concat!("Missing string key: ", $final_key))
-            .as_string()
-            .expect(concat!("Value is not a string: ", $final_key))
-            .to_string()
-    }};
-
-    ($base:expr, $key:literal) => {{
-        $base
-            .get($key)
-            .expect(concat!("Missing key: ", $key))
-            .as_string()
-            .expect(concat!("Value is not a string: ", $key))
-            .to_string()
-    }};
-}
 
 impl Account {
     pub async fn login(
@@ -89,6 +60,10 @@ impl Account {
         // Cached so the caller can be offered an SMS fallback even when a trusted
         // device handled the push. Fetched lazily the first time 2FA is needed.
         let mut trusted_phone_numbers: Vec<TrustedPhoneNumber> = Vec::new();
+        // A mistyped code re-prompts instead of aborting the whole sign-in.
+        const MAX_CODE_ATTEMPTS: u32 = 5;
+        let mut rejected_codes: u32 = 0;
+        let mut code_rejected = false;
 
         loop {
             match response {
@@ -109,13 +84,23 @@ impl Account {
                     let request = TwoFactorRequest {
                         method: TwoFactorMethod::Device,
                         trusted_phone_numbers: trusted_phone_numbers.clone(),
+                        previous_code_rejected: std::mem::take(&mut code_rejected),
                     };
                     match tfa_closure(request).map_err(|e| {
                         Error::AuthSrpWithMessage(0, format!("Failed to get 2FA code: {}", e))
                     })? {
-                        TwoFactorAction::SubmitCode(code) => {
-                            response = _self.verify_2fa(code).await?
-                        }
+                        TwoFactorAction::SubmitCode(code) => match _self.verify_2fa(code).await {
+                            Ok(next) => response = next,
+                            // -21669: incorrect verification code.
+                            Err(Error::AuthSrpWithMessage(-21669, _) | Error::Bad2faCode)
+                                if rejected_codes + 1 < MAX_CODE_ATTEMPTS =>
+                            {
+                                rejected_codes += 1;
+                                code_rejected = true;
+                                response = LoginState::Needs2FAVerification;
+                            }
+                            Err(e) => return Err(e),
+                        },
                         TwoFactorAction::SendSms(id) => {
                             response = _self.send_sms_2fa_to_devices(id).await?
                         }
@@ -125,6 +110,13 @@ impl Account {
                     if trusted_phone_numbers.is_empty() {
                         if let Ok(extras) = _self.get_auth_extras().await {
                             trusted_phone_numbers = extras.trusted_phone_numbers;
+                            // HTTP 201 from /auth means Apple already texted a code. Asking
+                            // for another would invalidate it and leave the user with two
+                            // codes, only the second of which works.
+                            if let Some(state) = extras.new_state {
+                                response = state;
+                                continue;
+                            }
                         }
                     }
                     let id = trusted_phone_numbers.first().map(|p| p.id).unwrap_or(1);
@@ -134,12 +126,23 @@ impl Account {
                     let request = TwoFactorRequest {
                         method: TwoFactorMethod::Sms,
                         trusted_phone_numbers: trusted_phone_numbers.clone(),
+                        previous_code_rejected: std::mem::take(&mut code_rejected),
                     };
                     match tfa_closure(request).map_err(|e| {
                         Error::AuthSrpWithMessage(0, format!("Failed to get SMS 2FA code: {}", e))
                     })? {
                         TwoFactorAction::SubmitCode(code) => {
-                            response = _self.verify_sms_2fa(code, body).await?
+                            match _self.verify_sms_2fa(code, body.clone()).await {
+                                Ok(next) => response = next,
+                                Err(Error::Bad2faCode)
+                                    if rejected_codes + 1 < MAX_CODE_ATTEMPTS =>
+                                {
+                                    rejected_codes += 1;
+                                    code_rejected = true;
+                                    response = LoginState::NeedsSMS2FAVerification(body);
+                                }
+                                Err(e) => return Err(e),
+                            }
                         }
                         TwoFactorAction::SendSms(id) => {
                             response = _self.send_sms_2fa_to_devices(id).await?
@@ -171,7 +174,7 @@ impl Account {
         let a: Vec<u8> = (0..32).map(|_| rand::random::<u8>()).collect();
         let a_pub = srp_client.compute_public_ephemeral(&a);
 
-        let anisette = self.get_anisette().await;
+        let anisette = self.get_anisette().await?;
 
         let mut gsa_headers = HeaderMap::new();
         gsa_headers.insert(
@@ -185,7 +188,7 @@ impl Account {
         );
         gsa_headers.insert(
             "X-MMe-Client-Info",
-            HeaderValue::from_str(&anisette.get_header("x-mme-client-info")?).unwrap(),
+            header_value(&anisette.get_header("x-mme-client-info")?)?,
         );
 
         let header = RequestHeader {
@@ -218,10 +221,10 @@ impl Account {
         let res = parse_response(res).await?;
         check_error(&res)?;
 
-        let salt = res.get("s").unwrap().as_data().unwrap();
-        let b_pub = res.get("B").unwrap().as_data().unwrap();
-        let iters = res.get("i").unwrap().as_signed_integer().unwrap();
-        let c = res.get("c").unwrap().as_string().unwrap();
+        let salt = field(&res, "s", |v| v.as_data())?;
+        let b_pub = field(&res, "B", |v| v.as_data())?;
+        let iters = field(&res, "i", |v| v.as_signed_integer())?;
+        let c = field(&res, "c", |v| v.as_string())?;
 
         let hashed_password = Sha256::digest(password.as_bytes());
 
@@ -235,7 +238,7 @@ impl Account {
 
         let verifier = srp_client
             .process_reply(&a, username_for_spd.as_bytes(), &password_buf, salt, b_pub)
-            .unwrap();
+            .map_err(|e| Error::AuthSrpWithMessage(0, format!("Invalid server reply: {e}")))?;
 
         let challenge_body = ChallengeRequestBody {
             m: plist::Value::Data(verifier.proof().to_vec()),
@@ -266,12 +269,14 @@ impl Account {
         let res = parse_response(res).await?;
         check_error(&res)?;
 
-        let m2 = res.get("M2").unwrap().as_data().unwrap();
-        verifier.verify_server(m2).unwrap();
+        let m2 = field(&res, "M2", |v| v.as_data())?;
+        verifier
+            .verify_server(m2)
+            .map_err(|e| Error::AuthSrpWithMessage(0, format!("Invalid server proof: {e}")))?;
 
-        let spd_encrypted = res.get("spd").unwrap().as_data().unwrap();
-        let spd_decrypted = super::decrypt_cbc(&verifier, spd_encrypted);
-        let mut spd: Dictionary = plist::from_bytes(&spd_decrypted).unwrap();
+        let spd_encrypted = field(&res, "spd", |v| v.as_data())?;
+        let spd_decrypted = super::decrypt_cbc(&verifier, spd_encrypted)?;
+        let mut spd: Dictionary = plist::from_bytes(&spd_decrypted)?;
 
         if !spd.contains_key("appleId") {
             spd.insert(
@@ -282,7 +287,7 @@ impl Account {
 
         self.spd = Some(spd);
 
-        let status = res.get("Status").unwrap().as_dictionary().unwrap();
+        let status = field(&res, "Status", |v| v.as_dictionary())?;
         if let Some(Value::String(auth_type)) = status.get("au") {
             return match auth_type.as_str() {
                 "trustedDeviceSecondaryAuth" => Ok(LoginState::NeedsDevice2FA),
@@ -299,22 +304,30 @@ impl Account {
     }
 
     pub fn get_pet(&self) -> Option<String> {
-        let base = self.spd.as_ref().unwrap();
-        let token = base.get("t")?.as_dictionary()?;
+        let tokens = self.spd.as_ref()?.get("t")?.as_dictionary()?;
+        let pet = tokens.get("com.apple.gs.idms.pet")?.as_dictionary()?;
 
-        Some(plist_get_string!(token, "com.apple.gs.idms.pet", "token"))
+        Some(pet.get("token")?.as_string()?.to_string())
     }
 
     pub fn get_name(&self) -> (String, String) {
-        let base = self.spd.as_ref().unwrap();
-        (plist_get_string!(base, "fn"), plist_get_string!(base, "ln"))
+        // Only used for display, and Apple leaves these out for some accounts.
+        let name = |key: &str| {
+            self.spd
+                .as_ref()
+                .and_then(|spd| spd.get(key))
+                .and_then(|v| v.as_string())
+                .unwrap_or_default()
+                .to_string()
+        };
+        (name("fn"), name("ln"))
     }
 
-    pub async fn get_anisette(&self) -> AnisetteData {
+    pub async fn get_anisette(&self) -> Result<AnisetteData, Error> {
         let mut locked = self.anisette.lock().await;
         if locked.needs_refresh() {
-            *locked = locked.refresh().await.unwrap();
+            *locked = locked.refresh().await?;
         }
-        locked.clone()
+        Ok(locked.clone())
     }
 }

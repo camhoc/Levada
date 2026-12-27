@@ -39,6 +39,10 @@ Don't use a phone that has SideStore or AltStore apps on it. Levada may have to 
 
 With a free Apple ID, Apple makes the app stop opening after 7 days, and you have to install it again. Apple also limits how many apps you can have at once.
 
+## Check for newer versions
+
+This is new in version 0.2.0. If the maker of an app gives you a source link (the kind AltStore and SideStore use), add it on the **App Updates** page. Levada then checks it every few hours while it's open and tells you when a newer version is out. It only downloads and installs when you press the button.
+
 ## What happens when you sign in
 
 Levada signs in to Apple the way Xcode does, so it can ask Apple for a certificate that lets the app run on your phone.
@@ -53,6 +57,7 @@ You need [Rust](https://rustup.rs/) and [CMake](https://cmake.org/download/). [C
 ## Credits
 
 - [CLARATION](https://github.com/claration) made Impactor, which is almost all of the code here. [Everyone who contributed](https://github.com/claration/Impactor/graphs/contributors) to it is in this project's history.
+- [ympactor](https://github.com/DevYatsu/ympactor) by DevYatsu, another version of Impactor: some of the fixes in 0.2.0.
 - [SideStore](https://github.com/SideStore/apple-private-apis): Apple sign-in and Omnisette.
 - [gms.py](https://gist.github.com/JJTech0130/049716196f5f1751b8944d93e73d3452): Apple sign-in reference.
 - [isideload](https://github.com/nab138/isideload): getting the Xcode token.

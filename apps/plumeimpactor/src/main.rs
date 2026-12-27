@@ -17,6 +17,7 @@ mod screen;
 mod startup;
 mod subscriptions;
 mod tray;
+mod updates;
 
 pub const APP_NAME: &str = "Levada";
 pub const APP_NAME_VERSIONED: &str = concat!("Levada", " - Version ", env!("CARGO_PKG_VERSION"));

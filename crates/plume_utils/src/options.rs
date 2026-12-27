@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 /// Settings for the signer process.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SignerOptions {
     /// Custom app name override.
     pub custom_name: Option<String>,
@@ -65,7 +68,8 @@ impl SignerOptions {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SignerFeatures {
     pub support_minimum_os_version: bool,
     pub support_file_sharing: bool,
@@ -74,16 +78,16 @@ pub struct SignerFeatures {
     pub support_pro_motion: bool,
     pub support_liquid_glass: bool,
     pub support_ellekit: bool,
-    pub remove_url_schemes: bool,
 }
 
 /// Embedding options.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SignerEmbedding {
     pub single_profile: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SignerInstallMode {
     Install,
     Export,
@@ -104,10 +108,12 @@ impl std::fmt::Display for SignerInstallMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SignerMode {
     Pem,
     Adhoc,
+    /// The certificate the user imported.
+    Certificate,
     None,
 }
 
@@ -122,6 +128,7 @@ impl std::fmt::Display for SignerMode {
         match self {
             SignerMode::Pem => write!(f, "Apple ID"),
             SignerMode::Adhoc => write!(f, "Adhoc"),
+            SignerMode::Certificate => write!(f, "My Certificate"),
             SignerMode::None => write!(f, "No Modify"),
         }
     }
@@ -152,7 +159,7 @@ impl SignerAppReal {
 }
 
 /// Supported app types.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SignerApp {
     Default,
     Antrag,
@@ -264,7 +271,7 @@ impl SignerApp {
             ("stikstore", SignerApp::StikStore),
             ("reynard", SignerApp::Reynard),
             ("ksign", SignerApp::Ksign),
-            ("dev auto capture", SignerApp::AutoCapture),
+            ("devautocapture", SignerApp::AutoCapture),
         ];
 
         for &(needle, app) in KNOWN_APP_NAMES {
@@ -298,6 +305,25 @@ impl SignerApp {
             ByeTunes => Some("/Documents/pairing file/pairingFile.plist"),
             AutoCapture => Some("/Documents/rpPairingFile.plist"),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_app_names_match_after_normalization() {
+        for (name, app) in [
+            ("Dev Auto Capture", SignerApp::AutoCapture),
+            ("Live Container", SignerApp::LiveContainer),
+            ("Something Else", SignerApp::Default),
+        ] {
+            assert_eq!(
+                SignerApp::from_bundle_identifier_or_name(None::<&str>, Some(name)),
+                app
+            );
         }
     }
 }

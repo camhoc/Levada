@@ -1,9 +1,8 @@
-use std::io::Write;
 use std::path::PathBuf;
 
 use anyhow::{Ok, Result};
 use clap::{Args, Subcommand};
-use dialoguer::Select;
+use dialoguer::{Password, Select};
 
 use plume_core::{AnisetteConfiguration, auth::Account, developer::DeveloperSession};
 use plume_store::AccountStore;
@@ -148,6 +147,9 @@ async fn login(args: LoginArgs) -> Result<()> {
         use plume_core::auth::{TwoFactorAction, TwoFactorMethod};
 
         let can_use_sms = !req.trusted_phone_numbers.is_empty();
+        if req.previous_code_rejected {
+            log::warn!("That code was not accepted. Enter the most recent code.");
+        }
         match req.method {
             TwoFactorMethod::Sms => log::info!("Enter the code sent via SMS: "),
             TwoFactorMethod::Device if can_use_sms => {
@@ -199,12 +201,7 @@ async fn login(args: LoginArgs) -> Result<()> {
     let password = if let Some(pass) = args.password {
         pass
     } else {
-        print!("Enter password: ");
-        std::io::stdout().flush()?;
-
-        let mut input = String::new();
-        std::io::stdin().read_line(&mut input)?;
-        input.trim().to_string()
+        Password::new().with_prompt("Enter password").interact()?
     };
 
     let login_closure = || -> std::result::Result<(String, String), String> {

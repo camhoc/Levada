@@ -3,12 +3,19 @@ pub mod anisette_data;
 
 use omnisette::AnisetteConfiguration;
 use reqwest::Client;
+use reqwest::header::HeaderValue;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use crate::auth::anisette_data::AnisetteData;
 use crate::{Error, client};
+
+/// Builds a header from server- or user-provided text, which may contain characters
+/// that aren't allowed in a header.
+pub(crate) fn header_value(value: &str) -> Result<HeaderValue, Error> {
+    HeaderValue::from_str(value).map_err(|_| Error::Parse)
+}
 
 const GSA_ENDPOINT: &str = "https://gsa.apple.com/grandslam/GsService2";
 
@@ -162,6 +169,8 @@ pub enum TwoFactorMethod {
 pub struct TwoFactorRequest {
     pub method: TwoFactorMethod,
     pub trusted_phone_numbers: Vec<TrustedPhoneNumber>,
+    /// The previous code was rejected; the caller should say so and ask again.
+    pub previous_code_rejected: bool,
 }
 
 /// How the caller chose to respond to a 2FA prompt

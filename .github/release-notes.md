@@ -5,9 +5,12 @@ This is a test version. **Nobody has confirmed yet that signing in with an Apple
 
 Open `READ ME FIRST.txt` in the zip for the steps. Neither app is signed, so Windows and macOS will warn you the first time.
 
-Changes since Impactor 2.7.3:
-- Presents a current Mac to Apple, because Apple refused the old one at the two-factor step.
-- Tries another sign-in server if the first one doesn't answer.
-- Tries again with a new identity when Apple refuses the sign-in with error -29004.
+New in 0.2.0:
+- Checks for newer versions of your apps. Add the app's source link on the App Updates page. Nothing installs until you press the button.
+- You can sign with your own certificate and provisioning profile. Add them in Settings.
+- When your Apple certificate changes, auto-refresh reinstalls all the apps it looks after, so they keep opening.
+- Signing in shows an error instead of crashing when Apple sends something unexpected. A mistyped code lets you try again.
+- Pairing errors are clearer.
+- Large .ipa files no longer freeze the window.
 
-Levada is based on [Impactor](https://github.com/claration/Impactor) by CLARATION.
+Levada is based on [Impactor](https://github.com/claration/Impactor) by CLARATION. Some of these fixes come from [ympactor](https://github.com/DevYatsu/ympactor) by DevYatsu.

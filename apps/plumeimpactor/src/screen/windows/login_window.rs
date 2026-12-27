@@ -24,6 +24,8 @@ pub enum Message {
     RequestTwoFactor {
         sms: bool,
         phones: Vec<(u32, String)>,
+        /// The previous code was wrong.
+        rejected: bool,
     },
 }
 
@@ -102,14 +104,18 @@ impl LoginWindow {
 
                 Task::run(Self::perform_login(email, password, rx), |msg| msg)
             }
-            Message::RequestTwoFactor { sms, phones } => {
+            Message::RequestTwoFactor {
+                sms,
+                phones,
+                rejected,
+            } => {
                 self.show_two_factor = true;
                 self.is_logging_in = false;
                 self.two_factor_is_sms = sms;
                 self.trusted_phones = phones;
                 self.two_factor_code.clear();
                 self.login_error = None;
-                self.two_factor_error = None;
+                self.two_factor_error = rejected.then(|| t!("login_code_rejected").to_string());
                 Task::none()
             }
             Message::LoginCancel => {
@@ -357,7 +363,11 @@ impl LoginWindow {
                                 .map(|p| (p.id, p.last_two_digits.clone()))
                                 .collect();
                             let sms = request.method == TwoFactorMethod::Sms;
-                            let _ = bridge_tx.send(Message::RequestTwoFactor { sms, phones });
+                            let _ = bridge_tx.send(Message::RequestTwoFactor {
+                                sms,
+                                phones,
+                                rejected: request.previous_code_rejected,
+                            });
 
                             match two_factor_rx.recv() {
                                 Ok(result) => result,
