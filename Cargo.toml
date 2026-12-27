@@ -14,7 +14,7 @@ default-members = ["apps/plumeimpactor"]
 
 [workspace.package]
 edition = "2024"
-version = "0.2.1"
+version = "0.2.2"
 authors = ["C <claration@riseup.net>"]
 license = "MIT"
 repository = "https://github.com/camhoc/Levada"

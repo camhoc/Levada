@@ -29,9 +29,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-gnu
+      # Rust 1.101.0 turned on native thread-local storage for windows-gnu. With the binutils 2.41.90
+      # in Ubuntu 24.04 the app then crashes as it starts (0xC0000005).
+      - name: Install Rust 1.100.1
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-gnu
+          rustup default 1.100.1
 
       - name: Install mingw-w64
         run: |
@@ -57,6 +60,24 @@ jobs:
           name: windows
           path: dist/Levada-windows-x64.zip
           if-no-files-found: error
+
+  windows-open:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # 8.0.1
+        with:
+          name: windows
+
+      - name: Open the zipped app
+        run: |
+          Expand-Archive Levada-windows-x64.zip check
+          $app = Start-Process check/Levada/Levada.exe -PassThru
+          Start-Sleep 20
+          $app.Refresh()
+          if ($app.HasExited) { throw ("Levada closed with exit code 0x{0:X8}" -f $app.ExitCode) }
+          Stop-Process -Id $app.Id
 
   mac:
     # Builds both architectures. Apple silicon runners are often out of capacity.

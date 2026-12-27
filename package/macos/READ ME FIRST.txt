@@ -13,7 +13,7 @@ Don't use a phone that has SideStore or AltStore apps on it. Installing can rese
 Steps:
 1. Unzip the file and drag Levada into your Applications folder.
 2. Open it. The Mac will warn that it can't check the app, because the app isn't registered with Apple. Press Done, not Move to Trash.
-3. If you trust where you got it, open System Settings > Privacy & Security, scroll down to Security and press Open Anyway next to Levada. Confirm with your Mac password. You only do this once.
+3. If you trust where you got it, open System Settings > Privacy & Security, scroll down to Security and press Open Anyway next to Levada. Confirm with your Mac password. The button goes away after about an hour. If it is gone, open Levada again and go back there. You only do this once.
 4. In the app, open Settings, press Add Account and sign in.
 5. Type the code Apple sends you.
 6. Plug in the phone, unlock it and tap Trust.
