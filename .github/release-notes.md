@@ -1,4 +1,4 @@
-This is a test version. **Nobody has confirmed yet that signing in with an Apple ID works on it**, so please [say how it went](https://github.com/camhoc/Levada/issues).
+This is a test version. Testers have signed in on Windows with a free Apple ID and with a developer account. Nobody has reported signing in on the Mac version yet, so please [say how it went](https://github.com/camhoc/Levada/issues).
 
 - **Windows:** `Levada-windows-x64.zip`, for 64-bit Windows 10 or 11. You also need [iTunes](https://support.apple.com/en-us/106372).
 - **Mac:** `Levada-mac-universal.zip`, for Apple silicon and Intel.
@@ -9,7 +9,7 @@ New in 0.2.2:
 - Windows: fixes a crash that closed Levada a few seconds after opening it. If 0.2.1 or older didn't open for you, use this one.
 
 New in 0.2.1:
-- Fixes the sign-in error "Your account information was entered incorrectly (-20970)", which Apple has given for correct logins since December 25. Checked against Apple's server with an empty account name, not yet with a real Apple ID.
+- Fixes the sign-in error "Your account information was entered incorrectly (-20970)", which Apple has given for correct logins since December 25.
 - Tries up to 20 times when Apple refuses the sign-in with error -29004, so signing in can take over a minute.
 
 If signing in fails, please don't keep trying. Repeated tries can lock your Apple ID.

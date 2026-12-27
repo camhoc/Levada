@@ -5,7 +5,7 @@
 Install `.ipa` apps on your own iPhone or iPad from a Windows PC or a Mac, using your Apple ID.
 
 > [!WARNING]
-> Levada is a test version. Nobody has confirmed yet that signing in with an Apple ID works on it. If you try it, please [say how it went](https://github.com/camhoc/Levada/issues).
+> Levada is a test version. Testers have signed in on Windows with a free Apple ID and with a developer account. Nobody has reported signing in on the Mac version yet. If you try it, please [say how it went](https://github.com/camhoc/Levada/issues).
 
 Levada is based on [Impactor](https://github.com/claration/Impactor) by [CLARATION](https://github.com/claration). The original is no longer being updated, so Levada carries on from version 2.7.3 with fixes for signing in. It is a separate project, and the maker of Impactor isn't involved in it. Please don't send them problems with Levada.
 

@@ -1,6 +1,6 @@
 Levada, Windows test version
 
-Levada installs .ipa apps on your own iPhone or iPad. This is a test version. Nobody has confirmed yet that signing in works on it.
+Levada installs .ipa apps on your own iPhone or iPad. This is a test version. Testers have signed in on Windows with a free Apple ID and with a developer account. Nobody has reported signing in on the Mac version yet.
 
 You need:
 - A 64-bit Windows 10 or 11 PC with iTunes installed: https://support.apple.com/en-us/106372
